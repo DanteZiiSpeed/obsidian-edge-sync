@@ -974,10 +974,22 @@ export class AuthDO {
         return jsonResponse({ invite: this.toInviteRecord(row) }, 201);
       }
 
-      // DELETE /admin/invites/:code
+      // DELETE /admin/invites/inactive or POST /admin/invites/prune
+      if (
+        (method === 'DELETE' && path === '/admin/invites/inactive') ||
+        (method === 'POST' && path === '/admin/invites/prune')
+      ) {
+        const result = this.state.storage.sql.exec(
+          'DELETE FROM invites WHERE revoked = 1 OR expires_at < ? OR used_count >= max_uses',
+          now,
+        );
+        return jsonResponse({ deletedCount: Number(result.rowsWritten ?? 0) });
+      }
+
+      // DELETE /admin/invites/:code (physical deletion — leaves no revoked corpse rows)
       if (method === 'DELETE' && path.startsWith('/admin/invites/')) {
         const code = decodeURIComponent(path.slice('/admin/invites/'.length));
-        this.state.storage.sql.exec('UPDATE invites SET revoked = 1 WHERE code = ?', code);
+        this.state.storage.sql.exec('DELETE FROM invites WHERE code = ?', code);
         const res: AdminRevokeInviteResponse = { code, revoked: true };
         return jsonResponse(res);
       }

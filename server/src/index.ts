@@ -25,6 +25,12 @@ import {
   parseCookies,
   parseJsonBody,
 } from './http';
+import {
+  pwaIconPngResponse,
+  pwaIconSvgResponse,
+  pwaManifestResponse,
+  pwaSwResponse,
+} from './pwa';
 import type { VerifiedSession } from './types';
 import { VaultDO } from './vault-do';
 import {
@@ -118,6 +124,26 @@ export async function handleRequest(
   // Health check
   if (method === 'GET' && path === '/api/health') {
     return jsonResponse({ ok: true, service: 'obsidian-edge-sync' });
+  }
+
+  // Lightweight Online-Only PWA assets
+  if (method === 'GET' && path === '/manifest.webmanifest') {
+    return pwaManifestResponse();
+  }
+  if (method === 'GET' && path === '/icon.svg') {
+    return pwaIconSvgResponse();
+  }
+  if (method === 'GET' && path === '/icon-192.png') {
+    return pwaIconPngResponse(192);
+  }
+  if (method === 'GET' && path === '/icon-512.png') {
+    return pwaIconPngResponse(512);
+  }
+  if (method === 'GET' && path === '/apple-touch-icon.png') {
+    return pwaIconPngResponse(180);
+  }
+  if (method === 'GET' && path === '/sw.js') {
+    return pwaSwResponse();
   }
 
   const auth = getAuthStub(env);
@@ -305,7 +331,8 @@ export async function handleRequest(
   }
 
   if (method === 'POST' && path === '/api/pairing/create') {
-    const verified = await verifyToken(env, extractBearerToken(request));
+    const token = extractBearerToken(request) ?? parseCookies(request)[ADMIN_COOKIE_NAME] ?? null;
+    const verified = await verifyToken(env, token);
     if (!verified.ok) return verified.response;
     const body = (await parseJsonBody<{ deviceName?: string; encryptedPayload?: string }>(request)) ?? {};
     return auth.fetch('http://auth/pairing/create', {
@@ -412,6 +439,13 @@ export async function handleRequest(
         inviteUrl: `${url.origin}/invite/${data.invite.code}`,
       };
       return jsonResponse(out, 201);
+    }
+
+    if (
+      (method === 'DELETE' && path === '/api/admin/invites/inactive') ||
+      (method === 'POST' && path === '/api/admin/invites/prune')
+    ) {
+      return auth.fetch('http://auth/admin/invites/inactive', { method: 'DELETE' });
     }
 
     if (method === 'DELETE' && path.startsWith('/api/admin/invites/')) {

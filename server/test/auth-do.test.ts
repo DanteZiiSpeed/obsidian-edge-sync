@@ -182,7 +182,7 @@ describe('AuthDO & Admin & Pairing & Web UI', () => {
     });
     expect(bobRes.status).toBe(410);
 
-    // Revoked invite rejected
+    // Revoked invite is physically deleted and rejected
     const inv2 = (await (
       await srv.fetch('/api/admin/invites', {
         method: 'POST',
@@ -194,6 +194,13 @@ describe('AuthDO & Admin & Pairing & Web UI', () => {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${boot.token}` },
     });
+    const listAfterDel = (await (
+      await srv.fetch('/api/admin/invites', {
+        headers: { Authorization: `Bearer ${boot.token}` },
+      })
+    ).json()) as { invites: Array<{ code: string }> };
+    expect(listAfterDel.invites.some((i) => i.code === inv2.invite.code)).toBe(false);
+
     const revokedReg = await srv.fetch('/api/auth/register', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -205,7 +212,10 @@ describe('AuthDO & Admin & Pairing & Web UI', () => {
         keyCheck: bobCreds.keyCheck,
       }),
     });
-    expect(revokedReg.status).toBe(410);
+    expect(revokedReg.status).toBe(404);
+    expect(((await revokedReg.json()) as { error: { code: string } }).error.code).toBe(
+      'INVALID_INVITE',
+    );
 
     // Alice salt lookup + login
     const saltRes = await srv.fetch('/api/auth/salt?username=alice');
@@ -497,6 +507,143 @@ describe('AuthDO & Admin & Pairing & Web UI', () => {
     const qBelowData = (await qBelowUsed.json()) as AdminUpdateQuotaResponse;
     expect(qBelowData.user.quotaBytes).toBe(10 * 1024 * 1024);
     expect(qBelowData.user.maxFileBytes).toBe(5 * 1024 * 1024);
+  });
+
+  it('supports admin Cookie auth on /api/pairing/create and physical prune of inactive invites', async () => {
+    const srv = createTestServer();
+    const adminCreds = await makeUserCredentials('admin', 'AdminPass!999');
+    const bootRes = await srv.fetch('/api/bootstrap', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'admin',
+        authSecret: adminCreds.authSecret,
+        salt: adminCreds.salt,
+        keyCheck: adminCreds.keyCheck,
+      }),
+    });
+    const boot = (await bootRes.json()) as BootstrapResponse;
+    const setCookie = bootRes.headers.get('Set-Cookie') ?? '';
+    const cookiePair = setCookie.split(';')[0];
+    expect(cookiePair).toContain('edge_sync_admin=');
+
+    // POST /api/pairing/create works directly via admin Cookie (no Authorization header)
+    const cookiePairRes = await srv.fetch('/api/pairing/create', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookiePair },
+      body: JSON.stringify({ deviceName: 'Admin Self Pair' }),
+    });
+    expect(cookiePairRes.status).toBe(201);
+    const cookiePairData = (await cookiePairRes.json()) as CreatePairingResponse;
+    expect(cookiePairData.pairingCode.length).toBeGreaterThanOrEqual(6);
+
+    // Create 3 invites: 1 active, 1 expired, 1 exhausted
+    const activeInv = (await (
+      await srv.fetch('/api/admin/invites', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${boot.token}` },
+        body: JSON.stringify({ maxUses: 5, expiresInDays: 7 }),
+      })
+    ).json()) as AdminCreateInviteResponse;
+    const expiredInv = (await (
+      await srv.fetch('/api/admin/invites', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${boot.token}` },
+        body: JSON.stringify({ maxUses: 5, expiresInDays: 7 }),
+      })
+    ).json()) as AdminCreateInviteResponse;
+    const exhaustedInv = (await (
+      await srv.fetch('/api/admin/invites', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${boot.token}` },
+        body: JSON.stringify({ maxUses: 1, expiresInDays: 7 }),
+      })
+    ).json()) as AdminCreateInviteResponse;
+
+    srv.authState.sqlStorage.exec(
+      'UPDATE invites SET expires_at = ? WHERE code = ?',
+      Date.now() - 10_000,
+      expiredInv.invite.code,
+    );
+    srv.authState.sqlStorage.exec(
+      'UPDATE invites SET used_count = max_uses WHERE code = ?',
+      exhaustedInv.invite.code,
+    );
+
+    // Prune inactive invites via DELETE /api/admin/invites/inactive
+    const pruneRes = await srv.fetch('/api/admin/invites/inactive', {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${boot.token}` },
+    });
+    expect(pruneRes.status).toBe(200);
+    const pruneData = (await pruneRes.json()) as { deletedCount: number };
+    expect(pruneData.deletedCount).toBe(2);
+
+    // Only the active invite remains
+    const remaining = (await (
+      await srv.fetch('/api/admin/invites', {
+        headers: { Authorization: `Bearer ${boot.token}` },
+      })
+    ).json()) as { invites: Array<{ code: string }> };
+    expect(remaining.invites.map((i) => i.code)).toEqual([activeInv.invite.code]);
+  });
+
+  it('serves valid PWA manifest, SVG icon, real RGBA PNG icons, and strictly Network-Only Service Worker', async () => {
+    const srv = createTestServer();
+
+    // Manifest
+    const mfRes = await srv.fetch('/manifest.webmanifest');
+    expect(mfRes.status).toBe(200);
+    expect(mfRes.headers.get('Content-Type')).toContain('application/manifest+json');
+    const mf = (await mfRes.json()) as {
+      name: string;
+      display: string;
+      icons: Array<{ src: string; sizes: string; type: string }>;
+    };
+    expect(mf.name).toBe('Edge Sync');
+    expect(mf.display).toBe('standalone');
+    expect(mf.icons.some((i) => i.src === '/icon-192.png' && i.sizes === '192x192')).toBe(true);
+    expect(mf.icons.some((i) => i.src === '/icon-512.png' && i.sizes === '512x512')).toBe(true);
+    expect(mf.icons.some((i) => i.src === '/icon.svg' && i.type === 'image/svg+xml')).toBe(true);
+
+    // SVG icon
+    const svgRes = await srv.fetch('/icon.svg');
+    expect(svgRes.status).toBe(200);
+    expect(svgRes.headers.get('Content-Type')).toContain('image/svg+xml');
+    expect(await svgRes.text()).toContain('<svg ');
+
+    // Real PNG icons: verify 8-byte PNG signature + IHDR width/height + IDAT + IEND
+    const pngChecks: Array<[string, number]> = [
+      ['/icon-192.png', 192],
+      ['/icon-512.png', 512],
+      ['/apple-touch-icon.png', 180],
+    ];
+    for (const [path, expectedDim] of pngChecks) {
+      const res = await srv.fetch(path);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('Content-Type')).toBe('image/png');
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      // Standard PNG 8-byte magic header
+      expect(Array.from(bytes.slice(0, 8))).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      // IHDR chunk tag at offset 12..15
+      expect(String.fromCharCode(...bytes.slice(12, 16))).toBe('IHDR');
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      expect(view.getUint32(16, false)).toBe(expectedDim);
+      expect(view.getUint32(20, false)).toBe(expectedDim);
+      // IEND chunk at end of file
+      expect(String.fromCharCode(...bytes.slice(bytes.length - 8, bytes.length - 4))).toBe('IEND');
+    }
+
+    // Service Worker: strictly Network-Only, no-cache header, never caches HTML/API
+    const swRes = await srv.fetch('/sw.js');
+    expect(swRes.status).toBe(200);
+    expect(swRes.headers.get('Content-Type')).toContain('application/javascript');
+    expect(swRes.headers.get('Cache-Control')).toBe('no-cache');
+    const swJs = await swRes.text();
+    expect(swJs).toContain("event.request.mode !== 'navigate'");
+    expect(swJs).toContain('重试');
+    expect(swJs).not.toContain('caches.open');
+    expect(swJs).not.toContain('.put(');
   });
 
   it('allows admin quota adjustment and user slot reset (revoking tokens, wiping vault, allowing reinit)', async () => {

@@ -15,6 +15,8 @@ import {
   type InviteRecord,
 } from '@edge-sync/protocol';
 
+const ADMIN_VK_STORAGE_KEY = 'edge_sync_admin_vault_key_v1';
+
 function escapeHtml(input: string): string {
   return input
     .replace(/&/g, '&amp;')
@@ -52,6 +54,7 @@ const BASE_STYLES = `
   --warn-bg: #fffbeb;
   --ok: #15803d;
   --ok-bg: #f0fdf4;
+  --radius: 10px;
   --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
 }
@@ -84,18 +87,34 @@ body {
 }
 .num, .tabular { font-variant-numeric: tabular-nums; }
 .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
-.wrap { max-width: 460px; margin: 56px auto; padding: 0 16px; }
-.wrap-wide { max-width: 960px; margin: 36px auto; padding: 0 20px 64px; }
+.wrap {
+  max-width: 460px;
+  margin: 56px auto;
+  padding: env(safe-area-inset-top) max(16px, env(safe-area-inset-right)) max(32px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+}
+.wrap-wide {
+  max-width: 960px;
+  margin: 36px auto;
+  padding: env(safe-area-inset-top) max(20px, env(safe-area-inset-right)) max(64px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+}
 .card {
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 24px;
+  border-radius: var(--radius);
+  padding: 22px 24px;
 }
 .stack { display: flex; flex-direction: column; gap: 16px; }
 .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .row-between { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .row-end { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+.actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: nowrap;
+}
+.actions button, .actions .btn { white-space: nowrap; }
 h1 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -0.01em; }
 h2 { margin: 0; font-size: 15px; font-weight: 600; }
 .sub { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
@@ -125,6 +144,7 @@ button, .btn {
   font-size: 13px;
   font-weight: 500;
   text-decoration: none;
+  white-space: nowrap;
   cursor: pointer;
 }
 button.primary, .btn.primary {
@@ -207,25 +227,35 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 .stat-card {
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 14px 16px;
+  border-radius: var(--radius);
+  padding: 16px 20px;
 }
 .stat-label { font-size: 12px; color: var(--muted); }
 .stat-val { font-size: 18px; font-weight: 600; margin-top: 4px; font-variant-numeric: tabular-nums; }
-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-th, td {
+.table-wrap { width: 100%; overflow-x: auto; }
+table.data-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+table.data-table th, table.data-table td {
   text-align: left;
-  padding: 10px 8px;
+  padding: 12px 10px;
   border-bottom: 1px solid var(--border);
   vertical-align: middle;
 }
-th { color: var(--muted); font-weight: 500; font-size: 12px; }
+table.data-table th {
+  color: var(--muted);
+  font-weight: 500;
+  font-size: 12px;
+  padding-top: 4px;
+}
+table.data-table th:first-child, table.data-table td:first-child { padding-left: 0; }
+table.data-table th:last-child, table.data-table td:last-child { padding-right: 0; text-align: right; }
+table.data-table tbody tr:last-child td { border-bottom: none; padding-bottom: 4px; }
 .badge {
   display: inline-block;
   padding: 2px 7px;
   border-radius: 999px;
   font-size: 11px;
   border: 1px solid var(--border);
+  white-space: nowrap;
 }
 .badge.ok { color: var(--ok); border-color: var(--ok); }
 .badge.muted { color: var(--muted); }
@@ -238,11 +268,42 @@ th { color: var(--muted); font-weight: 500; font-size: 12px; }
   margin-top: 4px;
 }
 .bar-fill { height: 100%; background: var(--text); }
+.inactive-details {
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+.inactive-details > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  user-select: none;
+}
+.inactive-details > summary::-webkit-details-marker { display: none; }
+.inactive-details > summary::before {
+  content: "▸";
+  display: inline-block;
+  margin-right: 6px;
+  transition: transform 0.15s ease;
+}
+.inactive-details[open] > summary::before { transform: rotate(90deg); }
+.inactive-body {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
 dialog {
-  width: min(440px, calc(100vw - 32px));
+  width: min(440px, calc(100vw - 32px - env(safe-area-inset-left) - env(safe-area-inset-right)));
+  max-height: calc(100dvh - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  overflow-y: auto;
   padding: 0;
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius);
   background: var(--surface);
   color: var(--text);
   box-shadow: 0 18px 48px rgba(0, 0, 0, 0.22);
@@ -251,9 +312,92 @@ dialog::backdrop {
   background: rgba(0, 0, 0, 0.45);
 }
 .dialog-body {
-  padding: 22px;
+  padding: 22px 24px;
 }
 .hidden { display: none !important; }
+
+@media (max-width: 680px) {
+  .wrap { margin: 24px auto; }
+  .wrap-wide { margin: 18px auto; padding-left: max(14px, env(safe-area-inset-left)); padding-right: max(14px, env(safe-area-inset-right)); }
+  .card { padding: 16px; }
+  .stat-card { padding: 14px 16px; }
+  .dialog-body { padding: 18px; }
+  input { font-size: 16px; }
+  button, .btn { min-height: 40px; padding: 8px 14px; }
+  button.pill { min-height: 34px; }
+  .table-wrap { overflow-x: visible; }
+  table.responsive-table,
+  table.responsive-table tbody { display: block; width: 100%; }
+  table.responsive-table thead { display: none; }
+  table.responsive-table tbody tr {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 8px 12px;
+    padding: 14px;
+    margin-bottom: 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--bg);
+  }
+  table.responsive-table tbody tr:last-child { margin-bottom: 0; }
+  table.responsive-table tbody tr.empty-row {
+    display: block;
+    border: none;
+    background: transparent;
+    padding: 8px 0;
+  }
+  table.responsive-table td {
+    display: block;
+    padding: 0;
+    border: none;
+    text-align: left;
+  }
+  table.responsive-table tbody tr:last-child td { padding-bottom: 0; }
+  table.responsive-table td.cell-head {
+    grid-column: 1;
+    grid-row: 1;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  table.responsive-table td.cell-status {
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: end;
+    align-self: center;
+  }
+  table.responsive-table td.cell-meta {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 13px;
+  }
+  table.responsive-table td.cell-meta::before {
+    content: attr(data-label);
+    color: var(--muted);
+    font-size: 12px;
+    flex-shrink: 0;
+  }
+  table.responsive-table td.cell-meta .usage-cell {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+  }
+  table.responsive-table td.cell-actions {
+    grid-column: 1 / -1;
+    margin-top: 4px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+    text-align: right;
+  }
+  table.responsive-table td.cell-actions .actions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+}
 `;
 
 /**
@@ -596,12 +740,30 @@ const CLIENT_CRYPTO_AND_QR_SCRIPT = `
 </script>
 `;
 
+const SW_REGISTER_SCRIPT = `
+<script>
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', function() {
+    navigator.serviceWorker.register('/sw.js').catch(function() {});
+  });
+}
+</script>
+`;
+
 function layout(title: string, body: string, wide = false): string {
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#fafafa" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#0c0d0f" media="(prefers-color-scheme: dark)" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="Edge Sync" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
   <title>${escapeHtml(title)}</title>
   <style>${BASE_STYLES}</style>
 </head>
@@ -609,6 +771,7 @@ function layout(title: string, body: string, wide = false): string {
   <main class="${wide ? 'wrap-wide' : 'wrap'}">
     ${body}
   </main>
+  ${SW_REGISTER_SCRIPT}
 </body>
 </html>`;
 }
@@ -653,6 +816,7 @@ export function renderBootstrapPage(): string {
   ${CLIENT_CRYPTO_AND_QR_SCRIPT}
   <script>
   (function() {
+    const ADMIN_VK_KEY = ${JSON.stringify(ADMIN_VK_STORAGE_KEY)};
     const form = document.getElementById('bootstrap-form');
     const msg = document.getElementById('msg');
     const btn = document.getElementById('submit-btn');
@@ -694,6 +858,10 @@ export function renderBootstrapPage(): string {
           btn.textContent = '初始化并进入管理台';
           return;
         }
+        // Cache admin vaultKey strictly inside current tab sessionStorage (never localStorage/Cookie/server)
+        try {
+          sessionStorage.setItem(ADMIN_VK_KEY, JSON.stringify({ username, vaultKeyB64: derived.vaultKeyB64 }));
+        } catch (_) {}
         document.getElementById('rk-text').textContent = recovery.formatted;
         document.getElementById('boot-card').classList.add('hidden');
         document.getElementById('rk-card').classList.remove('hidden');
@@ -751,6 +919,7 @@ export function renderPortalPage(prefillUsername = ''): string {
   ${CLIENT_CRYPTO_AND_QR_SCRIPT}
   <script>
   (function() {
+    const ADMIN_VK_KEY = ${JSON.stringify(ADMIN_VK_STORAGE_KEY)};
     const loginForm = document.getElementById('login-form');
     const pairResult = document.getElementById('pair-result');
     const msg = document.getElementById('msg');
@@ -796,16 +965,24 @@ export function renderPortalPage(prefillUsername = ''): string {
           return;
         }
 
-        if (loginData.user?.role === 'admin') {
-          window.location.href = '/admin';
-          return;
+        if (loginData.keyCheck) {
+          const okKey = await window.EdgeSyncCrypto.verifyKeyCheck(derived.vaultKeyBytes, loginData.keyCheck);
+          if (!okKey) {
+            showErr('主密码本地校验失败（keyCheck 不匹配）');
+            btn.disabled = false;
+            btn.textContent = '登录';
+            return;
+          }
         }
 
-        const okKey = await window.EdgeSyncCrypto.verifyKeyCheck(derived.vaultKeyBytes, loginData.keyCheck);
-        if (!okKey) {
-          showErr('主密码本地校验失败（keyCheck 不匹配）');
-          btn.disabled = false;
-          btn.textContent = '登录';
+        if (loginData.user?.role === 'admin') {
+          try {
+            sessionStorage.setItem(ADMIN_VK_KEY, JSON.stringify({
+              username: loginData.user.username,
+              vaultKeyB64: derived.vaultKeyB64,
+            }));
+          } catch (_) {}
+          window.location.href = '/admin';
           return;
         }
 
@@ -1047,9 +1224,13 @@ export function renderAdminPage(params: {
   totalUsedBytes: number;
   origin: string;
 }): string {
-  const activeInvites = params.invites.filter(
-    (inv) => !inv.revoked && inv.expiresAt > Date.now() && inv.usedCount < inv.maxUses,
-  ).length;
+  const now = Date.now();
+  const activeInvitesList = params.invites.filter(
+    (inv) => !inv.revoked && inv.expiresAt > now && inv.usedCount < inv.maxUses,
+  );
+  const inactiveInvitesList = params.invites.filter(
+    (inv) => inv.revoked || inv.expiresAt <= now || inv.usedCount >= inv.maxUses,
+  );
 
   // Always pin currently logged-in admin as the very first row
   const sortedUsers = [...params.users].sort((a, b) => {
@@ -1061,7 +1242,7 @@ export function renderAdminPage(params: {
 
   const userRows =
     sortedUsers.length === 0
-      ? `<tr><td colspan="6" class="sub">暂无用户，请先新建邀请链接。</td></tr>`
+      ? `<tr class="empty-row"><td colspan="6" class="sub">暂无用户，请先新建邀请链接。</td></tr>`
       : sortedUsers
           .map((u) => {
             const isSelf = u.username === params.adminUsername;
@@ -1071,64 +1252,94 @@ export function renderAdminPage(params: {
             const quotaMb = Math.max(1, Math.round(u.quotaBytes / 1048576));
             const maxFileMb = Math.max(1, Math.round(u.maxFileBytes / 1048576));
 
+            // Primary / main action flush rightmost for strict right vertical baseline
             const actionButtons = isSelf
-              ? `<button type="button" class="primary" data-action="pair-self">配对设备</button>
-                 <button type="button" data-action="quota" data-id="${escapeHtml(u.userId)}" data-name="${escapeHtml(u.username)}" data-used="${u.usedBytes}" data-quota="${quotaMb}" data-maxfile="${maxFileMb}">配额</button>`
-              : `<button type="button" data-copy-entry="${escapeHtml(selfEntryUrl)}">自助入口</button>
-                 <button type="button" data-action="quota" data-id="${escapeHtml(u.userId)}" data-name="${escapeHtml(u.username)}" data-used="${u.usedBytes}" data-quota="${quotaMb}" data-maxfile="${maxFileMb}">配额</button>
-                 <button type="button" class="danger" data-action="reset" data-id="${escapeHtml(u.userId)}" data-name="${escapeHtml(u.username)}">重置槽位</button>`;
+              ? `<button type="button" data-action="quota" data-id="${escapeHtml(u.userId)}" data-name="${escapeHtml(u.username)}" data-used="${u.usedBytes}" data-quota="${quotaMb}" data-maxfile="${maxFileMb}">配置</button>
+                 <button type="button" class="primary" data-action="pair-self">配对设备</button>`
+              : `<button type="button" class="danger" data-action="reset" data-id="${escapeHtml(u.userId)}" data-name="${escapeHtml(u.username)}">重置槽位</button>
+                 <button type="button" data-action="quota" data-id="${escapeHtml(u.userId)}" data-name="${escapeHtml(u.username)}" data-used="${u.usedBytes}" data-quota="${quotaMb}" data-maxfile="${maxFileMb}">配置</button>
+                 <button type="button" data-copy-entry="${escapeHtml(selfEntryUrl)}">自助入口</button>`;
 
             return `<tr data-user-row="${isSelf ? 'self' : 'friend'}" data-username="${escapeHtml(u.username)}">
-              <td>
+              <td class="cell-head">
                 <strong>${escapeHtml(u.username)}</strong>
                 ${isSelf ? ' <span class="badge ok">你</span>' : ''}
                 ${u.role === 'admin' ? ' <span class="badge">管理员</span>' : ''}
               </td>
-              <td class="num">
-                <div>${escapeHtml(formatBytes(u.usedBytes))} / ${escapeHtml(formatBytes(u.quotaBytes))}</div>
-                <div class="bar"><div class="bar-fill" style="width:${pct}%"></div></div>
+              <td class="cell-meta num" data-label="空间用量">
+                <div class="usage-cell">
+                  <div>${escapeHtml(formatBytes(u.usedBytes))} / ${escapeHtml(formatBytes(u.quotaBytes))}</div>
+                  <div class="bar"><div class="bar-fill" style="width:${pct}%"></div></div>
+                </div>
               </td>
-              <td class="num">${escapeHtml(formatBytes(u.maxFileBytes))}</td>
-              <td class="num">${escapeHtml(lastActive)}</td>
-              <td><span class="badge ${u.status === 'active' ? 'ok' : 'muted'}">${u.status === 'active' ? '正常' : '待重设'}</span></td>
-              <td><div class="row">${actionButtons}</div></td>
+              <td class="cell-meta num" data-label="单文件上限">${escapeHtml(formatBytes(u.maxFileBytes))}</td>
+              <td class="cell-meta num" data-label="最近活跃">${escapeHtml(lastActive)}</td>
+              <td class="cell-status"><span class="badge ${u.status === 'active' ? 'ok' : 'muted'}">${u.status === 'active' ? '正常' : '待重设'}</span></td>
+              <td class="cell-actions"><div class="actions">${actionButtons}</div></td>
             </tr>`;
           })
           .join('');
 
-  const inviteRows =
-    params.invites.length === 0
-      ? `<tr><td colspan="5" class="sub">暂无邀请链接，点击右上角「新建邀请」创建。</td></tr>`
-      : params.invites
+  const activeInviteRows =
+    activeInvitesList.length === 0
+      ? `<tr class="empty-row"><td colspan="6" class="sub">暂无有效邀请链接，点击右上角「新建邀请」创建。</td></tr>`
+      : activeInvitesList
           .map((inv) => {
-            const expired = inv.expiresAt < Date.now();
-            const exhausted = inv.usedCount >= inv.maxUses;
-            const active = !inv.revoked && !expired && !exhausted;
             const inviteUrl = `${params.origin}/invite/${inv.code}`;
             const expStr = new Date(inv.expiresAt).toISOString().slice(0, 10);
-            const stateText = inv.revoked
-              ? '已撤销'
-              : expired
-                ? '已过期'
-                : exhausted
-                  ? '已用完'
-                  : inv.note
-                    ? inv.note
-                    : '有效';
-            return `<tr>
-              <td class="mono">${escapeHtml(inv.code)}</td>
-              <td class="num">${inv.usedCount} / ${inv.maxUses}</td>
-              <td class="num">${escapeHtml(formatBytes(inv.quotaBytes))} / ${escapeHtml(formatBytes(inv.maxFileBytes))}</td>
-              <td class="num">${escapeHtml(expStr)}</td>
-              <td>
-                <div class="row">
-                  <span class="badge ${active ? 'ok' : 'muted'}">${escapeHtml(stateText)}</span>
-                  ${active ? `<button type="button" data-copy="${escapeHtml(inviteUrl)}">复制链接</button><button type="button" class="danger" data-revoke="${escapeHtml(inv.code)}">撤销</button>` : ''}
+            const stateText = inv.note ? inv.note : '有效';
+            return `<tr data-invite-row="active">
+              <td class="cell-head mono">${escapeHtml(inv.code)}</td>
+              <td class="cell-meta num" data-label="已用 / 上限">${inv.usedCount} / ${inv.maxUses}</td>
+              <td class="cell-meta num" data-label="配额 / 单文件">${escapeHtml(formatBytes(inv.quotaBytes))} / ${escapeHtml(formatBytes(inv.maxFileBytes))}</td>
+              <td class="cell-meta num" data-label="到期日">${escapeHtml(expStr)}</td>
+              <td class="cell-status"><span class="badge ok">${escapeHtml(stateText)}</span></td>
+              <td class="cell-actions">
+                <div class="actions">
+                  <button type="button" class="danger" data-revoke="${escapeHtml(inv.code)}">撤销</button>
+                  <button type="button" data-copy="${escapeHtml(inviteUrl)}">复制链接</button>
                 </div>
               </td>
             </tr>`;
           })
           .join('');
+
+  const inactiveInviteSection =
+    inactiveInvitesList.length === 0
+      ? ''
+      : `<details class="inactive-details" id="inactive-invites-details">
+          <summary><span>已失效记录 (<span class="num">${inactiveInvitesList.length}</span>)</span></summary>
+          <div class="inactive-body">
+            <div class="row-between">
+              <span class="sub" style="margin:0">已过期或名额已满的历史邀请记录</span>
+              <button type="button" class="danger" id="prune-invites-btn">清空失效记录</button>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table responsive-table">
+                <thead><tr><th>邀请码</th><th>已用 / 上限</th><th>配额 / 单文件</th><th>到期日</th><th>状态</th></tr></thead>
+                <tbody>
+                  ${inactiveInvitesList
+                    .map((inv) => {
+                      const expStr = new Date(inv.expiresAt).toISOString().slice(0, 10);
+                      const stateText = inv.revoked
+                        ? '已撤销'
+                        : inv.expiresAt <= now
+                          ? '已过期'
+                          : '已用完';
+                      return `<tr data-invite-row="inactive">
+                        <td class="cell-head mono">${escapeHtml(inv.code)}</td>
+                        <td class="cell-meta num" data-label="已用 / 上限">${inv.usedCount} / ${inv.maxUses}</td>
+                        <td class="cell-meta num" data-label="配额 / 单文件">${escapeHtml(formatBytes(inv.quotaBytes))} / ${escapeHtml(formatBytes(inv.maxFileBytes))}</td>
+                        <td class="cell-meta num" data-label="到期日">${escapeHtml(expStr)}</td>
+                        <td class="cell-status"><span class="badge muted">${escapeHtml(stateText)}</span></td>
+                      </tr>`;
+                    })
+                    .join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </details>`;
 
   const body = `
   <div class="stack" style="gap:20px">
@@ -1137,7 +1348,7 @@ export function renderAdminPage(params: {
         <h1>Edge Sync 管理台</h1>
         <p class="sub">管理员：${escapeHtml(params.adminUsername)} · 零知识架构，服务端仅见配额与活跃时间，无法查看任何笔记文件名或内容。</p>
       </div>
-      <div class="row">
+      <div class="actions">
         <button type="button" id="logout-btn">退出登录</button>
       </div>
     </header>
@@ -1155,14 +1366,14 @@ export function renderAdminPage(params: {
       </div>
       <div class="stat-card">
         <div class="stat-label">有效邀请链接</div>
-        <div class="stat-val">${activeInvites}</div>
+        <div class="stat-val">${activeInvitesList.length}</div>
       </div>
     </section>
 
     <section class="card stack">
       <h2>用户空间与槽位管理</h2>
-      <div style="overflow-x:auto">
-        <table>
+      <div class="table-wrap">
+        <table class="data-table responsive-table" id="users-table">
           <thead><tr><th>用户名</th><th>空间用量 / 配额</th><th>单文件上限</th><th>最近活跃 (UTC)</th><th>状态</th><th>操作</th></tr></thead>
           <tbody>${userRows}</tbody>
         </table>
@@ -1174,16 +1385,17 @@ export function renderAdminPage(params: {
         <h2>邀请链接</h2>
         <button type="button" id="open-invite-dialog" class="primary">新建邀请</button>
       </div>
-      <div style="overflow-x:auto">
-        <table>
-          <thead><tr><th>邀请码</th><th>已用 / 上限</th><th>单人配额 / 单文件</th><th>到期日</th><th>状态 / 操作</th></tr></thead>
-          <tbody>${inviteRows}</tbody>
+      <div class="table-wrap">
+        <table class="data-table responsive-table" id="invites-table">
+          <thead><tr><th>邀请码</th><th>已用 / 上限</th><th>配额 / 单文件</th><th>到期日</th><th>状态</th><th>操作</th></tr></thead>
+          <tbody>${activeInviteRows}</tbody>
         </table>
       </div>
+      ${inactiveInviteSection}
     </section>
   </div>
 
-  <!-- Dialog 1: Admin Self Device Pairing -->
+  <!-- Dialog 1: Admin Self Device Pairing (one-click via sessionStorage vaultKey, password fallback) -->
   <dialog id="pair-dialog" aria-labelledby="pair-dialog-title">
     <div class="dialog-body stack">
       <div class="row-between">
@@ -1191,6 +1403,7 @@ export function renderAdminPage(params: {
         <button type="button" data-close-dialog="pair-dialog">关闭</button>
       </div>
       <div id="pd-msg" class="msg"></div>
+      <div id="pd-loading" class="sub hidden">正在生成 3 分钟配对码...</div>
       <form id="pd-form" class="stack">
         <p class="sub" style="margin:0">仅为你本人账号派生密钥并生成 3 分钟一次性配对码，主密码绝不离开当前浏览器。</p>
         <label>
@@ -1221,11 +1434,11 @@ export function renderAdminPage(params: {
     </div>
   </dialog>
 
-  <!-- Dialog 2: Quota & Max File Size -->
+  <!-- Dialog 2: Account Configuration (Quota & Max File Size) -->
   <dialog id="quota-dialog" aria-labelledby="quota-dialog-title">
     <div class="dialog-body stack">
       <div class="row-between">
-        <h2 id="quota-dialog-title">调整配额</h2>
+        <h2 id="quota-dialog-title">账户配置</h2>
         <button type="button" data-close-dialog="quota-dialog">关闭</button>
       </div>
       <div id="qd-ref" class="ref-strip"></div>
@@ -1256,7 +1469,7 @@ export function renderAdminPage(params: {
         </div>
         <div class="row-end">
           <button type="button" data-close-dialog="quota-dialog">取消</button>
-          <button type="submit" id="qd-submit" class="primary">保存配额</button>
+          <button type="submit" id="qd-submit" class="primary">保存配置</button>
         </div>
       </form>
     </div>
@@ -1359,6 +1572,7 @@ export function renderAdminPage(params: {
   <script>
   (function() {
     const ADMIN_USERNAME = ${JSON.stringify(params.adminUsername)};
+    const ADMIN_VK_KEY = ${JSON.stringify(ADMIN_VK_STORAGE_KEY)};
     const TOTAL_USED_BYTES = ${Number(params.totalUsedBytes)};
     const msg = document.getElementById('msg');
     function showTop(text, ok) { msg.textContent = text; msg.className = 'msg show ' + (ok ? 'ok' : 'err'); }
@@ -1380,6 +1594,27 @@ export function renderAdminPage(params: {
       }
       return '';
     }
+    function readCachedVaultKey() {
+      try {
+        const raw = sessionStorage.getItem(ADMIN_VK_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.username === ADMIN_USERNAME && typeof parsed.vaultKeyB64 === 'string' && parsed.vaultKeyB64.length > 0) {
+          return parsed.vaultKeyB64;
+        }
+      } catch (_) {}
+      return null;
+    }
+    function writeCachedVaultKey(vaultKeyB64) {
+      try {
+        sessionStorage.setItem(ADMIN_VK_KEY, JSON.stringify({ username: ADMIN_USERNAME, vaultKeyB64 }));
+      } catch (_) {}
+    }
+    function clearCachedVaultKey() {
+      try {
+        sessionStorage.removeItem(ADMIN_VK_KEY);
+      } catch (_) {}
+    }
 
     // Backdrop click closes any open dialog
     document.querySelectorAll('dialog').forEach((dlg) => {
@@ -1394,8 +1629,9 @@ export function renderAdminPage(params: {
       });
     });
 
-    // Logout -> redirect to unified '/'
+    // Logout -> clear sessionStorage vaultKey immediately and redirect to '/'
     document.getElementById('logout-btn').addEventListener('click', async () => {
+      clearCachedVaultKey();
       await fetch('/api/auth/logout', { method: 'POST' });
       window.location.href = '/';
     });
@@ -1422,12 +1658,27 @@ export function renderAdminPage(params: {
         else showTop('撤销邀请链接失败', false);
       });
     });
+    const pruneBtn = document.getElementById('prune-invites-btn');
+    if (pruneBtn) {
+      pruneBtn.addEventListener('click', async () => {
+        pruneBtn.disabled = true;
+        pruneBtn.textContent = '清理中...';
+        const res = await fetch('/api/admin/invites/inactive', { method: 'DELETE' });
+        if (res.ok) window.location.reload();
+        else {
+          showTop('清空失效记录失败', false);
+          pruneBtn.disabled = false;
+          pruneBtn.textContent = '清空失效记录';
+        }
+      });
+    }
 
     // =========================================================================
-    // Dialog 1: Admin Self Pairing
+    // Dialog 1: Admin Self Pairing (one-click when sessionStorage has vaultKey)
     // =========================================================================
     const pairDialog = document.getElementById('pair-dialog');
     const pdForm = document.getElementById('pd-form');
+    const pdLoading = document.getElementById('pd-loading');
     const pdResult = document.getElementById('pd-result');
     const pdMsg = document.getElementById('pd-msg');
     const pdPass = document.getElementById('pd-password');
@@ -1444,14 +1695,78 @@ export function renderAdminPage(params: {
       document.getElementById('pd-qr').innerHTML = '';
       document.getElementById('pd-payload').textContent = '';
       document.getElementById('pd-ttl').textContent = '180';
+      pdLoading.classList.add('hidden');
       pdForm.classList.remove('hidden');
       pdResult.classList.add('hidden');
     }
     pairDialog.addEventListener('close', resetPairDialog);
 
+    function showPairResult(vaultKeyB64, pairData) {
+      const encoded = window.EdgeSyncCrypto.encodePairingPayload({
+        serverUrl: window.location.origin,
+        pairingCode: pairData.pairingCode,
+        username: ADMIN_USERNAME,
+        vaultKey: vaultKeyB64,
+        expiresAt: pairData.expiresAt,
+      });
+      const deepLink = window.EdgeSyncCrypto.buildPairingDeepLink(encoded);
+      document.getElementById('pd-deeplink').href = deepLink;
+      document.getElementById('pd-payload').textContent = encoded;
+      document.getElementById('pd-qr').innerHTML = window.EdgeSyncCrypto.makeQrSvg(encoded, 200);
+      pdPass.value = '';
+      pdLoading.classList.add('hidden');
+      pdForm.classList.add('hidden');
+      pdResult.classList.remove('hidden');
+
+      const copyBtn = document.getElementById('pd-copy');
+      copyBtn.textContent = '复制配对码';
+      copyBtn.onclick = async () => {
+        await navigator.clipboard.writeText(encoded);
+        copyBtn.textContent = '已复制';
+      };
+      const deadline = pairData.expiresAt;
+      pdTimer = setInterval(() => {
+        const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+        document.getElementById('pd-ttl').textContent = String(left);
+        if (left <= 0 && pdTimer) { clearInterval(pdTimer); pdTimer = null; }
+      }, 1000);
+    }
+
     document.querySelectorAll('[data-action="pair-self"]').forEach((b) => {
-      b.addEventListener('click', () => {
+      b.addEventListener('click', async () => {
         resetPairDialog();
+        const cachedVk = readCachedVaultKey();
+        if (cachedVk) {
+          pdForm.classList.add('hidden');
+          pdLoading.classList.remove('hidden');
+          pairDialog.showModal();
+          try {
+            const pairRes = await fetch('/api/pairing/create', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ deviceName: 'Admin Self Pair' }),
+            });
+            const pairData = await pairRes.json();
+            if (pairRes.ok) {
+              showPairResult(cachedVk, pairData);
+              return;
+            }
+            if (pairRes.status === 401) {
+              clearCachedVaultKey();
+              pdMsg.textContent = '会话已失效，请输入主密码重新验证';
+            } else {
+              pdMsg.textContent = pairData.error?.message || '生成配对码失败，请重试';
+            }
+            pdMsg.className = 'msg show err';
+          } catch (_) {
+            pdMsg.textContent = '网络请求失败，请输入主密码重试';
+            pdMsg.className = 'msg show err';
+          }
+          pdLoading.classList.add('hidden');
+          pdForm.classList.remove('hidden');
+          pdPass.focus();
+          return;
+        }
         pairDialog.showModal();
         pdPass.focus();
       });
@@ -1495,6 +1810,7 @@ export function renderAdminPage(params: {
           pdSubmit.textContent = '生成 3 分钟配对码';
           return;
         }
+        writeCachedVaultKey(derived.vaultKeyB64);
         const pairRes = await fetch('/api/pairing/create', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + loginData.token },
@@ -1508,33 +1824,7 @@ export function renderAdminPage(params: {
           pdSubmit.textContent = '生成 3 分钟配对码';
           return;
         }
-        const encoded = window.EdgeSyncCrypto.encodePairingPayload({
-          serverUrl: window.location.origin,
-          pairingCode: pairData.pairingCode,
-          username: ADMIN_USERNAME,
-          vaultKey: derived.vaultKeyB64,
-          expiresAt: pairData.expiresAt,
-        });
-        const deepLink = window.EdgeSyncCrypto.buildPairingDeepLink(encoded);
-        document.getElementById('pd-deeplink').href = deepLink;
-        document.getElementById('pd-payload').textContent = encoded;
-        document.getElementById('pd-qr').innerHTML = window.EdgeSyncCrypto.makeQrSvg(encoded, 200);
-        pdPass.value = '';
-        pdForm.classList.add('hidden');
-        pdResult.classList.remove('hidden');
-
-        const copyBtn = document.getElementById('pd-copy');
-        copyBtn.textContent = '复制配对码';
-        copyBtn.onclick = async () => {
-          await navigator.clipboard.writeText(encoded);
-          copyBtn.textContent = '已复制';
-        };
-        const deadline = pairData.expiresAt;
-        pdTimer = setInterval(() => {
-          const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
-          document.getElementById('pd-ttl').textContent = String(left);
-          if (left <= 0 && pdTimer) { clearInterval(pdTimer); pdTimer = null; }
-        }, 1000);
+        showPairResult(derived.vaultKeyB64, pairData);
       } catch (_) {
         pdMsg.textContent = '本地密钥派生或请求失败';
         pdMsg.className = 'msg show err';
@@ -1544,7 +1834,7 @@ export function renderAdminPage(params: {
     });
 
     // =========================================================================
-    // Dialog 2: Quota & Max File Size
+    // Dialog 2: Account Configuration (Quota & Max File Size)
     // =========================================================================
     const quotaDialog = document.getElementById('quota-dialog');
     const qdForm = document.getElementById('qd-form');
@@ -1569,7 +1859,6 @@ export function renderAdminPage(params: {
       }
       qdMsg.className = 'msg';
       qdSubmit.disabled = false;
-      // Honest warning when new quota < current used bytes (does NOT block submission)
       if (qVal * 1048576 < qdTargetUsedBytes) {
         qdWarn.classList.add('show');
       } else {
@@ -1591,11 +1880,12 @@ export function renderAdminPage(params: {
       b.addEventListener('click', () => {
         qdTargetUserId = b.dataset.id;
         qdTargetUsedBytes = Number(b.dataset.used || 0);
-        document.getElementById('quota-dialog-title').textContent = '调整配额 · ' + b.dataset.name;
+        document.getElementById('quota-dialog-title').textContent = '账户配置 · ' + b.dataset.name;
         document.getElementById('qd-ref').textContent =
           '当前已用 ' + fmtBytes(qdTargetUsedBytes) + ' · 全服已用 ' + fmtBytes(TOTAL_USED_BYTES) + ' / 5.00 GB 参考上限';
         qdQuota.value = b.dataset.quota;
         qdMaxFile.value = b.dataset.maxfile;
+        qdSubmit.textContent = '保存配置';
         refreshQuotaValidation();
         quotaDialog.showModal();
       });
@@ -1620,7 +1910,7 @@ export function renderAdminPage(params: {
           qdMsg.textContent = data.error?.message || '保存失败';
           qdMsg.className = 'msg show err';
           qdSubmit.disabled = false;
-          qdSubmit.textContent = '保存配额';
+          qdSubmit.textContent = '保存配置';
           return;
         }
         quotaDialog.close();
@@ -1629,12 +1919,12 @@ export function renderAdminPage(params: {
         qdMsg.textContent = '网络请求失败';
         qdMsg.className = 'msg show err';
         qdSubmit.disabled = false;
-        qdSubmit.textContent = '保存配额';
+        qdSubmit.textContent = '保存配置';
       }
     });
 
     // =========================================================================
-    // Dialog 3: Reset Friend Slot (persistent result, NO 2.5s auto-reload)
+    // Dialog 3: Reset Friend Slot (persistent result, manual Done)
     // =========================================================================
     const resetDialog = document.getElementById('reset-dialog');
     const rdConfirm = document.getElementById('rd-confirm');
