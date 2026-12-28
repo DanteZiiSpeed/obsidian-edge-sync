@@ -157,7 +157,7 @@ export class VaultDO {
 
   private parseChunkHashes(json: string): string[] {
     try {
-      const parsed = JSON.parse(json);
+      const parsed: unknown = JSON.parse(json);
       return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
     } catch {
       return [];

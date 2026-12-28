@@ -36,7 +36,7 @@ export function errorResponse(
       message,
       ...(details ? { details } : {}),
       ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
-    } as ApiErrorResponse['error'],
+    },
   };
   const extraHeaders: Record<string, string> = {};
   if (retryAfterSeconds !== undefined) {

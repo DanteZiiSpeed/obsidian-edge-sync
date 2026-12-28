@@ -9,7 +9,7 @@ export const PROTOCOL_VERSION = 1 as const;
 export const PLUGIN_ID = 'edge-sync';
 
 /** Current release version shared across protocol, server, and plugin. */
-export const APP_VERSION = '0.3.2';
+export const APP_VERSION = '0.3.3';
 
 /** Canonical GitHub repository slug (`owner/repo`). */
 export const GITHUB_REPO = 'DanteZiiSpeed/obsidian-edge-sync';

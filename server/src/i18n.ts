@@ -968,7 +968,7 @@ export function getTranslations(locale: ServerLocale): ServerTranslations {
 }
 
 export function fmtT(template: string, vars: Record<string, string | number>): string {
-  return template.replace(/\{([a-zA-Z0-9_]+)\}/g, (_, k) =>
+  return template.replace(/\{([a-zA-Z0-9_]+)\}/g, (_: string, k: string) =>
     vars[k] !== undefined ? String(vars[k]) : `{${k}}`,
   );
 }

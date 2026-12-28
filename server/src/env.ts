@@ -73,7 +73,7 @@ export function createWebSocketPair(): { client: WebSocket; server: DOWebSocketL
     const pair = new WebSocketPair();
     return {
       client: pair[0],
-      server: pair[1] as unknown as DOWebSocketLike,
+      server: pair[1],
     };
   }
   throw new Error('WebSocketPair is not available in this runtime');

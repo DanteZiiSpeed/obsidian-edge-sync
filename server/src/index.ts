@@ -69,6 +69,11 @@ function extractClientIp(request: Request): string {
   return 'unknown';
 }
 
+async function readJson<T>(res: Response): Promise<T> {
+  const raw: unknown = await res.json();
+  return raw as T;
+}
+
 async function verifyToken(
   env: Env,
   token: string | null,
@@ -86,7 +91,7 @@ async function verifyToken(
   if (!res.ok) {
     return { ok: false, response: res };
   }
-  const session = (await res.json()) as VerifiedSession;
+  const session = await readJson<VerifiedSession>(res);
   return { ok: true, session };
 }
 
@@ -191,7 +196,7 @@ export async function handleRequest(
   // =========================================================================
   if (method === 'GET' && path === '/') {
     const statusRes = await auth.fetch('http://auth/status');
-    const statusData = (await statusRes.json()) as ServerStatusResponse;
+    const statusData = await readJson<ServerStatusResponse>(statusRes);
     if (!statusData.bootstrapped) {
       return htmlResponse(renderBootstrapPage(locale), 200, langHeaders);
     }
@@ -221,11 +226,11 @@ export async function handleRequest(
     const res = await auth.fetch(`http://auth/pairing/status/${encodeURIComponent(code)}`, {
       headers: { 'X-Client-IP': clientIp },
     });
-    const info = (await res.json()) as {
+    const info = await readJson<{
       valid: boolean;
       expired: boolean;
       expiresAt?: number;
-    };
+    }>(res);
     const officialMarket = env.OFFICIAL_PLUGIN_MARKET !== 'false';
     return htmlResponse(
       renderPairingLandingPage({
@@ -258,7 +263,7 @@ export async function handleRequest(
     if (!res.ok) {
       return htmlResponse(renderInvitePage({ code, valid: false, locale }), 404, langHeaders);
     }
-    const info = (await res.json()) as {
+    const info = await readJson<{
       valid: boolean;
       expired: boolean;
       exhausted: boolean;
@@ -266,7 +271,7 @@ export async function handleRequest(
       quotaBytes: number;
       maxFileBytes: number;
       targetUsername: string | null;
-    };
+    }>(res);
     const reason = info.revoked
       ? t.statusRevoked
       : info.expired
@@ -302,8 +307,8 @@ export async function handleRequest(
       auth.fetch('http://auth/admin/users'),
       auth.fetch('http://auth/admin/invites'),
     ]);
-    const usersData = (await usersRes.json()) as AdminListUsersResponse;
-    const invitesData = (await invitesRes.json()) as AdminListInvitesResponse;
+    const usersData = await readJson<AdminListUsersResponse>(usersRes);
+    const invitesData = await readJson<AdminListInvitesResponse>(invitesRes);
     return htmlResponse(
       renderAdminPage({
         adminUsername: verified.session.username,
@@ -332,7 +337,7 @@ export async function handleRequest(
       body: await request.text(),
     });
     if (!res.ok) return res;
-    const data = (await res.json()) as BootstrapResponse;
+    const data = await readJson<BootstrapResponse>(res);
     const vault = getVaultStub(env, data.user.vaultId);
     await vault.fetch('http://vault/_internal/config', {
       method: 'POST',
@@ -367,7 +372,7 @@ export async function handleRequest(
       body: await request.text(),
     });
     if (!res.ok) return res;
-    const data = (await res.json()) as InviteRegisterResponse;
+    const data = await readJson<InviteRegisterResponse>(res);
     const vault = getVaultStub(env, data.user.vaultId);
     await vault.fetch('http://vault/_internal/config', {
       method: 'POST',
@@ -387,7 +392,7 @@ export async function handleRequest(
       body: await request.text(),
     });
     if (!res.ok) return res;
-    const data = (await res.json()) as ReinitVaultResponse;
+    const data = await readJson<ReinitVaultResponse>(res);
     const vault = getVaultStub(env, data.user.vaultId);
     await vault.fetch('http://vault/_internal/config', {
       method: 'POST',
@@ -415,7 +420,7 @@ export async function handleRequest(
       body: rawBody,
     });
     if (!res.ok) return res;
-    const data = (await res.json()) as LoginResponse;
+    const data = await readJson<LoginResponse>(res);
     const extraHeaders: Record<string, string> = {};
     if (data.user.role === 'admin') {
       const maxAge = rememberMe ? ADMIN_COOKIE_REMEMBER_MAX_AGE : ADMIN_COOKIE_DEFAULT_MAX_AGE;
@@ -481,7 +486,7 @@ export async function handleRequest(
         body: await request.text(),
       });
       if (!res.ok) return res;
-      const data = (await res.json()) as AdminUpdateQuotaResponse;
+      const data = await readJson<AdminUpdateQuotaResponse>(res);
       const vault = getVaultStub(env, data.user.vaultId);
       await vault.fetch('http://vault/_internal/config', {
         method: 'POST',
@@ -502,17 +507,17 @@ export async function handleRequest(
         body: await request.text(),
       });
       if (!res.ok) return res;
-      const raw = (await res.json()) as {
+      const raw = await readJson<{
         userId: string;
         username: string;
         vaultId: string;
         freedBytes: number;
         revokedSessions: number;
         inviteCode?: string;
-      };
+      }>(res);
       const vault = getVaultStub(env, raw.vaultId);
       const wipeRes = await vault.fetch('http://vault/_internal/wipe', { method: 'POST' });
-      const wipeData = (await wipeRes.json()) as { freedBytes?: number };
+      const wipeData = await readJson<{ freedBytes?: number }>(wipeRes);
 
       const out: AdminResetUserResponse = {
         userId: raw.userId,
@@ -541,7 +546,7 @@ export async function handleRequest(
         body: JSON.stringify({ ...body, createdBy: verified.session.username }),
       });
       if (!res.ok) return res;
-      const data = (await res.json()) as { invite: InviteRecord };
+      const data = await readJson<{ invite: InviteRecord }>(res);
       const out: AdminCreateInviteResponse = {
         invite: data.invite,
         inviteUrl: `${url.origin}/invite/${data.invite.code}`,
@@ -612,7 +617,7 @@ export async function handleRequest(
         headers: forwardHeaders,
       });
       if (res.ok) {
-        const cloned = (await res.clone().json()) as { usedBytes?: number };
+        const cloned = await readJson<{ usedBytes?: number }>(res.clone());
         await reportUsage(env, ctx, userId, cloned.usedBytes);
       }
       return res;
@@ -633,7 +638,7 @@ export async function handleRequest(
         body: await request.arrayBuffer(),
       });
       if (res.ok) {
-        const cloned = (await res.clone().json()) as { usedBytes?: number };
+        const cloned = await readJson<{ usedBytes?: number }>(res.clone());
         await reportUsage(env, ctx, userId, cloned.usedBytes);
       }
       return res;
@@ -653,7 +658,7 @@ export async function handleRequest(
         body: await request.text(),
       });
       if (res.ok) {
-        const cloned = (await res.clone().json()) as { usedBytes?: number };
+        const cloned = await readJson<{ usedBytes?: number }>(res.clone());
         await reportUsage(env, ctx, userId, cloned.usedBytes);
       }
       return res;

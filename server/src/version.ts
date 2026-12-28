@@ -30,12 +30,21 @@ function normalizeTagVersion(tagName: unknown): string | null {
   return cleaned;
 }
 
+type HttpFetch = (input: string, init?: RequestInit) => Promise<Response>;
+
+function resolveWorkerFetch(): HttpFetch | null {
+  if (typeof self !== 'undefined' && typeof self.fetch === 'function') {
+    return (input, init) => self.fetch(input, init);
+  }
+  return null;
+}
+
 /**
  * Queries GitHub Releases API for latest version with 1-hour in-process cache
  * and 2.5s abort timeout. Gracefully degrades to `latestVersion: null` on any failure.
  */
 export async function getVersionInfo(
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl?: HttpFetch,
   now = Date.now(),
 ): Promise<VersionInfoResponse> {
   if (cachedEntry && cachedEntry.expiresAt > now) {
@@ -45,13 +54,17 @@ export async function getVersionInfo(
   let latestVersion: string | null = null;
   let updateAvailable = false;
 
+  const activeFetch = fetchImpl ?? resolveWorkerFetch();
   const signal =
     typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
       ? AbortSignal.timeout(FETCH_TIMEOUT_MS)
       : undefined;
 
   try {
-    const res = await fetchImpl(GITHUB_LATEST_API_URL, {
+    if (!activeFetch) {
+      throw new Error('HTTP client unavailable');
+    }
+    const res = await activeFetch(GITHUB_LATEST_API_URL, {
       headers: {
         'User-Agent': 'edge-sync-worker',
         Accept: 'application/vnd.github+json',
