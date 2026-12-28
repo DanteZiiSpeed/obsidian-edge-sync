@@ -106,6 +106,27 @@ interface PairingRow extends Record<string, unknown> {
 }
 
 const USERNAME_RE = /^[a-z0-9][a-z0-9._-]{1,31}$/;
+const MIN_QUOTA_BYTES = 1024;
+const MAX_QUOTA_BYTES = 5 * 1024 * 1024 * 1024; // 5 GiB
+const MIN_MAX_FILE_BYTES = 1024;
+const MAX_SINGLE_FILE_BYTES = 100 * 1024 * 1024; // 100 MiB
+
+function validateQuotaBounds(quotaBytes: number, maxFileBytes: number): string | null {
+  if (!Number.isFinite(quotaBytes) || quotaBytes < MIN_QUOTA_BYTES || quotaBytes > MAX_QUOTA_BYTES) {
+    return '个人空间配额须在 1 KB 至 5 GB 之间';
+  }
+  if (
+    !Number.isFinite(maxFileBytes) ||
+    maxFileBytes < MIN_MAX_FILE_BYTES ||
+    maxFileBytes > MAX_SINGLE_FILE_BYTES
+  ) {
+    return '单文件上限须在 1 KB 至 100 MB 之间';
+  }
+  if (maxFileBytes > quotaBytes) {
+    return '单文件上限不能超过个人空间配额';
+  }
+  return null;
+}
 
 export class AuthDO {
   private readonly state: DOStateLike;
@@ -812,16 +833,23 @@ export class AuthDO {
         if (!body) {
           return errorResponse(400, 'BAD_REQUEST', '无效请求体');
         }
+        if (body.quotaBytes !== undefined && (typeof body.quotaBytes !== 'number' || !Number.isFinite(body.quotaBytes))) {
+          return errorResponse(400, 'BAD_REQUEST', '个人空间配额必须为有效数字');
+        }
+        if (body.maxFileBytes !== undefined && (typeof body.maxFileBytes !== 'number' || !Number.isFinite(body.maxFileBytes))) {
+          return errorResponse(400, 'BAD_REQUEST', '单文件上限必须为有效数字');
+        }
         const quotaBytes =
-          typeof body.quotaBytes === 'number' && Number.isFinite(body.quotaBytes) && body.quotaBytes >= 1024
-            ? Math.floor(body.quotaBytes)
-            : Number(user.quota_bytes);
+          body.quotaBytes !== undefined ? Math.floor(body.quotaBytes) : Number(user.quota_bytes);
         const maxFileBytes =
-          typeof body.maxFileBytes === 'number' &&
-          Number.isFinite(body.maxFileBytes) &&
-          body.maxFileBytes >= 1024
+          body.maxFileBytes !== undefined
             ? Math.floor(body.maxFileBytes)
             : Number(user.max_file_bytes);
+
+        const boundsErr = validateQuotaBounds(quotaBytes, maxFileBytes);
+        if (boundsErr) {
+          return errorResponse(400, 'BAD_REQUEST', boundsErr);
+        }
 
         this.state.storage.sql.exec(
           'UPDATE users SET quota_bytes = ?, max_file_bytes = ? WHERE id = ?',
@@ -906,6 +934,12 @@ export class AuthDO {
       if (method === 'POST' && path === '/admin/invites') {
         const body =
           (await parseJsonBody<AdminCreateInviteRequest & { createdBy?: string }>(request)) ?? {};
+        if (body.quotaBytes !== undefined && (typeof body.quotaBytes !== 'number' || !Number.isFinite(body.quotaBytes))) {
+          return errorResponse(400, 'BAD_REQUEST', '单人空间配额必须为有效数字');
+        }
+        if (body.maxFileBytes !== undefined && (typeof body.maxFileBytes !== 'number' || !Number.isFinite(body.maxFileBytes))) {
+          return errorResponse(400, 'BAD_REQUEST', '单文件上限必须为有效数字');
+        }
         const maxUses = Math.max(
           1,
           Math.min(100, Math.floor(body.maxUses ?? DEFAULT_INVITE_MAX_USES)),
@@ -914,14 +948,12 @@ export class AuthDO {
           1,
           Math.min(365, Math.floor(body.expiresInDays ?? DEFAULT_INVITE_TTL_DAYS)),
         );
-        const quotaBytes = Math.max(
-          1024,
-          Math.floor(body.quotaBytes ?? DEFAULT_USER_QUOTA_BYTES),
-        );
-        const maxFileBytes = Math.max(
-          1024,
-          Math.floor(body.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES),
-        );
+        const quotaBytes = Math.floor(body.quotaBytes ?? DEFAULT_USER_QUOTA_BYTES);
+        const maxFileBytes = Math.floor(body.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES);
+        const boundsErr = validateQuotaBounds(quotaBytes, maxFileBytes);
+        if (boundsErr) {
+          return errorResponse(400, 'BAD_REQUEST', boundsErr);
+        }
         const code = randomShortCode(10);
         const expiresAt = now + expiresInDays * 24 * 60 * 60 * 1000;
         this.state.storage.sql.exec(

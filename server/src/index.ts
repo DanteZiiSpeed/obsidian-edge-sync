@@ -132,8 +132,8 @@ export async function handleRequest(
     if (!statusData.bootstrapped) {
       return htmlResponse(renderBootstrapPage());
     }
-    const defaultTab = url.searchParams.get('tab') === 'admin' ? 'admin' : 'user';
-    return htmlResponse(renderPortalPage(defaultTab));
+    const prefillUsername = url.searchParams.get('u')?.trim() ?? '';
+    return htmlResponse(renderPortalPage(prefillUsername));
   }
 
   if (method === 'GET' && path.startsWith('/invite/')) {
@@ -177,7 +177,7 @@ export async function handleRequest(
     if (!verified.ok) {
       return new Response(null, {
         status: 302,
-        headers: { Location: '/?tab=admin', 'Cache-Control': 'no-store' },
+        headers: { Location: '/', 'Cache-Control': 'no-store' },
       });
     }
     const [usersRes, invitesRes] = await Promise.all([

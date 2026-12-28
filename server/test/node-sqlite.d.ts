@@ -20,7 +20,13 @@ declare module 'node:sqlite' {
 
 declare module 'node:vm' {
   export function runInNewContext(code: string, contextObject?: Record<string, unknown>): unknown;
-  const vm: { runInNewContext: typeof runInNewContext };
+  export class Script {
+    constructor(code: string);
+  }
+  const vm: {
+    runInNewContext: typeof runInNewContext;
+    Script: typeof Script;
+  };
   export default vm;
 }
 

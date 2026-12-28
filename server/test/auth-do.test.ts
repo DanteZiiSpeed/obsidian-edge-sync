@@ -91,10 +91,20 @@ describe('AuthDO & Admin & Pairing & Web UI', () => {
     const err = (await bootAgain.json()) as { error: { code: string } };
     expect(err.error.code).toBe('ALREADY_BOOTSTRAPPED');
 
-    // Bootstrapped root renders Portal page
+    // Bootstrapped root renders unified single login Portal page (zero dual tabs)
     const portalHtml = await (await srv.fetch('/')).text();
-    expect(portalHtml).toContain('设备配对');
-    expect(portalHtml).toContain('管理员登录');
+    expect(portalHtml).toContain('id="login-form"');
+    expect(portalHtml).not.toContain('class="tabs"');
+    expect(portalHtml).not.toContain('管理员登录');
+
+    // ?u=<username> auto-prefills username on '/'
+    const prefillHtml = await (await srv.fetch('/?u=Alice')).text();
+    expect(prefillHtml).toContain('id="login-username" value="alice"');
+
+    // Unauthenticated /admin redirects directly to '/' (NOT '/?tab=admin')
+    const adminRedirect = await srv.fetch('/admin');
+    expect(adminRedirect.status).toBe(302);
+    expect(adminRedirect.headers.get('Location')).toBe('/');
   });
 
   it('enforces invite registration limits, revocation, and zero-knowledge login', async () => {
@@ -374,6 +384,119 @@ describe('AuthDO & Admin & Pairing & Web UI', () => {
     });
     expect(forbidden.status).toBe(403);
     expect(((await forbidden.json()) as { error: { code: string } }).error.code).toBe('FORBIDDEN');
+  });
+
+  it('enforces quota & maxFileBytes bounds strictly on both user quota update and invite creation', async () => {
+    const srv = createTestServer();
+    const adminCreds = await makeUserCredentials('admin', 'AdminPass!999');
+    const boot = (await (
+      await srv.fetch('/api/bootstrap', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: 'admin',
+          authSecret: adminCreds.authSecret,
+          salt: adminCreds.salt,
+          keyCheck: adminCreds.keyCheck,
+        }),
+      })
+    ).json()) as BootstrapResponse;
+
+    const FIVE_GB = 5 * 1024 * 1024 * 1024;
+    const HUNDRED_MB = 100 * 1024 * 1024;
+
+    // Invite creation boundary rejections
+    const invTooBigQuota = await srv.fetch('/api/admin/invites', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${boot.token}` },
+      body: JSON.stringify({ quotaBytes: FIVE_GB + 1024, maxFileBytes: 20 * 1024 * 1024 }),
+    });
+    expect(invTooBigQuota.status).toBe(400);
+
+    const invTooBigFile = await srv.fetch('/api/admin/invites', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${boot.token}` },
+      body: JSON.stringify({ quotaBytes: 1024 * 1024 * 1024, maxFileBytes: HUNDRED_MB + 1 }),
+    });
+    expect(invTooBigFile.status).toBe(400);
+
+    const invFileExceedsQuota = await srv.fetch('/api/admin/invites', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${boot.token}` },
+      body: JSON.stringify({ quotaBytes: 10 * 1024 * 1024, maxFileBytes: 20 * 1024 * 1024 }),
+    });
+    expect(invFileExceedsQuota.status).toBe(400);
+
+    // Valid invite & register friend
+    const inv = (await (
+      await srv.fetch('/api/admin/invites', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${boot.token}` },
+        body: JSON.stringify({ quotaBytes: FIVE_GB, maxFileBytes: HUNDRED_MB }),
+      })
+    ).json()) as AdminCreateInviteResponse;
+    expect(inv.invite.quotaBytes).toBe(FIVE_GB);
+    expect(inv.invite.maxFileBytes).toBe(HUNDRED_MB);
+
+    const bobCreds = await makeUserCredentials('bob', 'BobPass!1234');
+    const bob = (await (
+      await srv.fetch('/api/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          inviteCode: inv.invite.code,
+          username: 'bob',
+          authSecret: bobCreds.authSecret,
+          salt: bobCreds.salt,
+          keyCheck: bobCreds.keyCheck,
+        }),
+      })
+    ).json()) as InviteRegisterResponse;
+
+    // PATCH /quota boundary rejections
+    const qOver5G = await srv.fetch(`/api/admin/users/${bob.user.userId}/quota`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${boot.token}` },
+      body: JSON.stringify({ quotaBytes: FIVE_GB + 1, maxFileBytes: 20 * 1024 * 1024 }),
+    });
+    expect(qOver5G.status).toBe(400);
+
+    const qOver100M = await srv.fetch(`/api/admin/users/${bob.user.userId}/quota`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${boot.token}` },
+      body: JSON.stringify({ quotaBytes: 1024 * 1024 * 1024, maxFileBytes: HUNDRED_MB + 1 }),
+    });
+    expect(qOver100M.status).toBe(400);
+
+    const qFileGtQuota = await srv.fetch(`/api/admin/users/${bob.user.userId}/quota`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${boot.token}` },
+      body: JSON.stringify({ quotaBytes: 5 * 1024 * 1024, maxFileBytes: 10 * 1024 * 1024 }),
+    });
+    expect(qFileGtQuota.status).toBe(400);
+
+    const qTooSmall = await srv.fetch(`/api/admin/users/${bob.user.userId}/quota`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${boot.token}` },
+      body: JSON.stringify({ quotaBytes: 512, maxFileBytes: 512 }),
+    });
+    expect(qTooSmall.status).toBe(400);
+
+    // Setting quota below current usedBytes is allowed (pauses new writes without deleting data)
+    srv.authState.sqlStorage.exec(
+      'UPDATE users SET used_bytes = ? WHERE id = ?',
+      20 * 1024 * 1024,
+      bob.user.userId,
+    );
+    const qBelowUsed = await srv.fetch(`/api/admin/users/${bob.user.userId}/quota`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${boot.token}` },
+      body: JSON.stringify({ quotaBytes: 10 * 1024 * 1024, maxFileBytes: 5 * 1024 * 1024 }),
+    });
+    expect(qBelowUsed.status).toBe(200);
+    const qBelowData = (await qBelowUsed.json()) as AdminUpdateQuotaResponse;
+    expect(qBelowData.user.quotaBytes).toBe(10 * 1024 * 1024);
+    expect(qBelowData.user.maxFileBytes).toBe(5 * 1024 * 1024);
   });
 
   it('allows admin quota adjustment and user slot reset (revoking tokens, wiping vault, allowing reinit)', async () => {
