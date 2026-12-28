@@ -145,11 +145,45 @@ export function buildPairingLandingUrl(input: PairingLandingUrlInput): string {
   return `${origin}/p/${encodeURIComponent(pairingCode)}${hash}`;
 }
 
+function stripInvisibleAndEdges(input: string): string {
+  return input
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/g, '')
+    .replace(/\u3000/g, ' ')
+    .replace(/&amp;/gi, '&')
+    .trim();
+}
+
+function stripTrailingPunctuation(token: string): string {
+  return token.replace(/[.,;!?。，；！？、"'”’）)\]}>]+$/g, '');
+}
+
+function normalizeEscapedHashInUrl(rawUrl: string): string {
+  let out = stripTrailingPunctuation(rawUrl.trim());
+  // Some mobile share sheets / chat apps percent-encode '#' as '%23'
+  if (!out.includes('#') && /%23/i.test(out)) {
+    out = out.replace(/%23/i, '#');
+  }
+  const hashIdx = out.indexOf('#');
+  if (hashIdx >= 0) {
+    const before = out.slice(0, hashIdx + 1);
+    let after = out.slice(hashIdx + 1);
+    if (/%3d/i.test(after) && !after.includes('=')) {
+      try {
+        after = decodeURIComponent(after);
+      } catch {
+        // Keep original hash if malformed percent sequence
+      }
+    }
+    out = before + after;
+  }
+  return out;
+}
+
 /**
  * Parses a zero-knowledge HTTPS pairing landing page URL (`/p/<code>#k=<vaultKey>&u=<username>`).
  */
 export function parsePairingLandingUrl(input: string): PairingPayload {
-  const trimmed = input.trim();
+  const trimmed = normalizeEscapedHashInUrl(stripInvisibleAndEdges(input));
   let url: URL;
   try {
     url = new URL(trimmed);
@@ -175,10 +209,29 @@ export function parsePairingLandingUrl(input: string): PairingPayload {
   const hashRaw = url.hash.startsWith('#') ? url.hash.slice(1) : url.hash;
   const hashParams = new URLSearchParams(hashRaw);
 
-  const vaultKey = hashParams.get('k') ?? hashParams.get('vaultKey') ?? undefined;
-  const username = hashParams.get('u') ?? hashParams.get('username') ?? undefined;
-  const sessionToken = hashParams.get('t') ?? hashParams.get('sessionToken') ?? undefined;
-  const expParam = hashParams.get('exp') ?? hashParams.get('expiresAt');
+  const vaultKey =
+    hashParams.get('k') ??
+    hashParams.get('vaultKey') ??
+    url.searchParams.get('k') ??
+    url.searchParams.get('vaultKey') ??
+    undefined;
+  const username =
+    hashParams.get('u') ??
+    hashParams.get('username') ??
+    url.searchParams.get('u') ??
+    url.searchParams.get('username') ??
+    undefined;
+  const sessionToken =
+    hashParams.get('t') ??
+    hashParams.get('sessionToken') ??
+    url.searchParams.get('t') ??
+    url.searchParams.get('sessionToken') ??
+    undefined;
+  const expParam =
+    hashParams.get('exp') ??
+    hashParams.get('expiresAt') ??
+    url.searchParams.get('exp') ??
+    url.searchParams.get('expiresAt');
   const expiresAt = expParam !== null && expParam !== '' ? Number(expParam) : undefined;
 
   return validatePairingPayload({
@@ -225,30 +278,54 @@ export function decodePairingPayload(input: string): PairingPayload {
  * (Plus raw JSON fallback.)
  */
 export function parseAnyPairingInput(raw: string): PairingPayload {
-  const trimmed = raw.trim();
-  if (!trimmed) {
+  const cleaned = stripInvisibleAndEdges(raw);
+  if (!cleaned) {
     throw new Error('Empty pairing payload');
   }
 
-  const lower = trimmed.toLowerCase();
+  // Collapse accidental line breaks inside copied URLs/codes while preserving word boundaries
+  const unwrapped = cleaned
+    .replace(/^[\s"'`“”‘’「」『』<>()（）]+/, '')
+    .replace(/[\s"'`“”‘’「」『』<>()（）]+$/, '');
+  const compactSingle = unwrapped.replace(/[\r\n]+/g, '');
+  const lower = compactSingle.toLowerCase();
 
   if (lower.startsWith('https://') || lower.startsWith('http://')) {
-    return parsePairingLandingUrl(trimmed);
+    return parsePairingLandingUrl(compactSingle);
   }
 
   if (lower.startsWith('obsidian://')) {
-    return parsePairingDeepLink(trimmed);
+    return parsePairingDeepLink(stripTrailingPunctuation(compactSingle));
   }
 
-  if (trimmed.startsWith(PAIRING_PAYLOAD_PREFIX)) {
-    const encoded = trimmed.slice(PAIRING_PAYLOAD_PREFIX.length);
+  if (compactSingle.startsWith(PAIRING_PAYLOAD_PREFIX)) {
+    const encoded = stripTrailingPunctuation(compactSingle.slice(PAIRING_PAYLOAD_PREFIX.length));
     const jsonStr = bytesToUtf8(base64UrlToBytes(encoded));
     const parsed = JSON.parse(jsonStr) as Partial<PairingPayload>;
     return validatePairingPayload(parsed);
   }
 
-  if (trimmed.startsWith('{')) {
-    const parsed = JSON.parse(trimmed) as Partial<PairingPayload>;
+  if (compactSingle.startsWith('{')) {
+    const parsed = JSON.parse(compactSingle) as Partial<PairingPayload>;
+    return validatePairingPayload(parsed);
+  }
+
+  // Tolerant extraction when mobile share sheets / chat apps wrap the link with surrounding text
+  const httpsMatch = cleaned.match(/https?:\/\/[^\s<>'"“”‘’「」『』()（）]+/i);
+  if (httpsMatch) {
+    return parsePairingLandingUrl(httpsMatch[0]);
+  }
+
+  const obsidianMatch = cleaned.match(/obsidian:\/\/[^\s<>'"“”‘’「」『』()（）]+/i);
+  if (obsidianMatch) {
+    return parsePairingDeepLink(stripTrailingPunctuation(obsidianMatch[0]));
+  }
+
+  const bareMatch = cleaned.match(/edgesync1:[A-Za-z0-9_-]+/);
+  if (bareMatch) {
+    const encoded = bareMatch[0].slice(PAIRING_PAYLOAD_PREFIX.length);
+    const jsonStr = bytesToUtf8(base64UrlToBytes(encoded));
+    const parsed = JSON.parse(jsonStr) as Partial<PairingPayload>;
     return validatePairingPayload(parsed);
   }
 

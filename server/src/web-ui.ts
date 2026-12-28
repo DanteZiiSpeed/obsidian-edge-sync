@@ -533,64 +533,87 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 .msg.warn { background: var(--warn-bg); color: var(--warn); border: 1px solid var(--warn); }
 .msg.ok { background: var(--ok-bg); color: var(--ok); border: 1px solid var(--ok); }
 .qr-box {
+  position: relative;
   display: flex;
+  align-items: center;
   justify-content: center;
+  min-height: 230px;
   padding: 14px;
   background: #ffffff;
   border: 1px solid var(--border);
   border-radius: 10px;
 }
-.qr-box svg {
-  display: block;
-}
-.skel-qr-box {
-  background: var(--bg);
-}
-.skel-block {
-  position: relative;
-  overflow: hidden;
-  border-radius: 6px;
-  background: linear-gradient(
-    110deg,
-    rgba(128, 128, 128, 0.08) 25%,
-    rgba(128, 128, 128, 0.16) 50%,
-    rgba(128, 128, 128, 0.08) 75%
-  );
-  background-size: 240% 100%;
-  animation: edge-skel-sweep 1.5s linear infinite;
-}
-.skel-qr {
+.qr-svg-wrap {
   width: 200px;
   height: 200px;
-  border-radius: 8px;
-}
-.skel-primary-slot {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 100%;
-  height: 34px;
-  padding: 0 13px;
+}
+.qr-box svg {
+  display: block;
+}
+.qr-svg-wrap.is-qr-ready svg {
+  animation: edge-content-in 140ms var(--ease-out);
+}
+.qr-wait-overlay {
+  position: absolute;
+  inset: 14px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  background: linear-gradient(
+    110deg,
+    rgba(128, 128, 128, 0.06) 25%,
+    rgba(128, 128, 128, 0.13) 50%,
+    rgba(128, 128, 128, 0.06) 75%
+  );
+  background-size: 240% 100%;
+  animation: edge-skel-sweep 1.5s linear infinite;
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+.qr-wait-overlay.is-visible {
+  opacity: 1;
+}
+.pair-hint-note {
+  margin: -8px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+  text-align: center;
+  text-wrap: pretty;
+}
+.pair-copy-hint {
+  margin: -6px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ok);
+  text-wrap: pretty;
+}
+.pair-fallback-box {
+  padding: 10px 12px;
   border-radius: var(--radius-btn);
   border: 1px solid var(--border);
   background: var(--bg);
-  font-size: 13px;
-  font-weight: 500;
-}
-.skel-btn-sm {
-  width: 96px;
-  height: 34px;
-  border-radius: var(--radius-btn);
-}
-.skel-line {
-  height: 18px;
-}
-.fold-skel {
-  border-top: 1px solid var(--border);
-  padding-top: 12px;
   display: flex;
-  align-items: center;
-  min-height: 33px;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+  text-wrap: pretty;
+  animation: edge-content-in 140ms var(--ease-out);
+}
+.step-card.is-done {
+  opacity: 0.78;
+}
+.step-card.is-done .step-num {
+  background: var(--ok-bg);
+  color: var(--ok);
+  border-color: var(--ok);
 }
 .shimmer-text {
   display: inline-block;
@@ -1041,10 +1064,6 @@ dialog.is-closing::backdrop {
   dialog.is-dragging {
     transition: none;
   }
-  .skel-primary-slot,
-  .skel-btn-sm {
-    height: 38px;
-  }
   .dialog-handle {
     display: block;
     width: 36px;
@@ -1079,8 +1098,8 @@ dialog.is-closing::backdrop {
     background: none;
     -webkit-text-fill-color: currentColor;
   }
-  .skel-block {
-    background: rgba(128, 128, 128, 0.12);
+  .qr-wait-overlay {
+    background: rgba(128, 128, 128, 0.08);
   }
 }
 `;
@@ -1801,20 +1820,19 @@ export function renderPortalPage(prefillUsername = '', locale: ServerLocale = 'z
           <span id="pair-usage" class="sub num"></span>
         </div>
         <a id="pair-deeplink" class="btn primary" href="#" ${i18nAttr('openObsidianPair')}>${escapeHtml(t.openObsidianPair)}</a>
+        <p class="pair-hint-note" ${i18nAttr('pairActiveVaultNote')}>${escapeHtml(t.pairActiveVaultNote)}</p>
+        <div id="pair-fallback" class="pair-fallback-box hidden">
+          <span ${i18nAttr('pairFallbackHint')}>${escapeHtml(t.pairFallbackHint)}</span>
+          <div class="row-end">
+            <a class="btn" href="${escapeHtml(`obsidian://show-plugin?id=${PLUGIN_ID}`)}" ${i18nAttr('pairOpenPluginBtn')}>${escapeHtml(t.pairOpenPluginBtn)}</a>
+          </div>
+        </div>
         <div id="pair-qr" class="qr-box"></div>
         <div class="row-between">
           <span id="pair-countdown" class="sub num">${escapeHtml(countdownInit)}</span>
           <button type="button" id="copy-link" ${i18nAttr('copyPairLink')}>${escapeHtml(t.copyPairLink)}</button>
         </div>
-        <details class="fold">
-          <summary><span ${i18nAttr('copyRawCodeTitle')}>${escapeHtml(t.copyRawCodeTitle)}</span></summary>
-          <div class="fold-body">
-            <div id="pair-payload" class="recovery-box mono"></div>
-            <div class="row-end">
-              <button type="button" id="copy-raw" ${i18nAttr('copyRawCodeBtn')}>${escapeHtml(t.copyRawCodeBtn)}</button>
-            </div>
-          </div>
-        </details>
+        <p id="portal-copy-hint" class="pair-copy-hint hidden" ${i18nAttr('pairCopiedHint')}>${escapeHtml(t.pairCopiedHint)}</p>
       </div>
     </section>
   </div>
@@ -1965,9 +1983,20 @@ export function renderPortalPage(prefillUsername = '', locale: ServerLocale = 'z
 
         document.getElementById('pair-user').textContent = loginData.user.username + '@' + window.location.host;
         document.getElementById('pair-usage').textContent = fmtBytes(loginData.user.usedBytes || 0) + ' / ' + fmtBytes(loginData.user.quotaBytes);
-        document.getElementById('pair-deeplink').href = deepLink;
-        document.getElementById('pair-payload').textContent = encoded;
-        document.getElementById('pair-qr').innerHTML = window.EdgeSyncCrypto.makeQrSvg(landingUrl, 210);
+        const portalDeepLinkBtn = document.getElementById('pair-deeplink');
+        const portalFallbackEl = document.getElementById('pair-fallback');
+        const portalCopyHintEl = document.getElementById('portal-copy-hint');
+        portalDeepLinkBtn.href = deepLink;
+        portalDeepLinkBtn.onclick = () => {
+          portalDeepLinkBtn.textContent = t('pairSendingObsidian');
+          setTimeout(() => {
+            if (document.visibilityState === 'visible') {
+              portalDeepLinkBtn.textContent = t('openObsidianPair');
+              portalFallbackEl.classList.remove('hidden');
+            }
+          }, 2000);
+        };
+        document.getElementById('pair-qr').innerHTML = window.EdgeSyncCrypto.makeQrSvg(landingUrl, 200);
         document.getElementById('login-password').value = '';
         loginForm.classList.add('hidden');
         pairResult.classList.remove('hidden');
@@ -1975,10 +2004,7 @@ export function renderPortalPage(prefillUsername = '', locale: ServerLocale = 'z
         document.getElementById('copy-link').onclick = async () => {
           await navigator.clipboard.writeText(landingUrl);
           document.getElementById('copy-link').textContent = t('copied');
-        };
-        document.getElementById('copy-raw').onclick = async () => {
-          await navigator.clipboard.writeText(encoded);
-          document.getElementById('copy-raw').textContent = t('copied');
+          portalCopyHintEl.classList.remove('hidden');
         };
         if (pairTimer) clearInterval(pairTimer);
         pairDeadline = pairData.expiresAt;
@@ -2036,13 +2062,14 @@ export function renderPairingLandingPage(params: {
 
   const officialFlowHtml = `
       <div id="land-main" class="stack">
+        <div id="wechat-warn" class="msg warn" ${i18nAttr('landingWechatWarn')}>${escapeHtml(t.landingWechatWarn)}</div>
         <div class="step-list">
           <div class="step-card" id="step-install">
             <div class="step-head">
-              <span class="step-num">1</span>
+              <span class="step-num" id="step1-badge">1</span>
               <span class="step-title" ${i18nAttr('landingStep1Title')}>${escapeHtml(t.landingStep1Title)}</span>
             </div>
-            <p class="step-note" ${i18nAttr('landingStep1Note')}>${escapeHtml(t.landingStep1Note)}</p>
+            <p id="step1-note" class="step-note" ${i18nAttr('landingStep1Note')}>${escapeHtml(t.landingStep1Note)}</p>
             <a id="land-install-btn" class="btn" href="${escapeHtml(officialPluginLink)}">${ICON_DOWNLOAD}<span ${i18nAttr('landingMobileOfficialBtn')}>${escapeHtml(t.landingMobileOfficialBtn)}</span></a>
           </div>
 
@@ -2052,7 +2079,11 @@ export function renderPairingLandingPage(params: {
               <span class="step-title" ${i18nAttr('landingStep2Title')}>${escapeHtml(t.landingStep2Title)}</span>
             </div>
             <p id="land-returned-hint" class="step-ready-hint hidden" ${i18nAttr('landingStep2Returned')}>${escapeHtml(t.landingStep2Returned)}</p>
-            <a id="land-open-btn" class="btn primary" href="#">${ICON_ARROW_UP_RIGHT}<span ${i18nAttr('landingStep2Btn')}>${escapeHtml(t.landingStep2Btn)}</span></a>
+            <a id="land-open-btn" class="btn primary" href="#">${ICON_ARROW_UP_RIGHT}<span id="land-open-label" ${i18nAttr('landingStep2Btn')}>${escapeHtml(t.landingStep2Btn)}</span></a>
+            <p class="step-note" ${i18nAttr('pairActiveVaultNote')}>${escapeHtml(t.pairActiveVaultNote)}</p>
+            <div id="land-fallback" class="pair-fallback-box hidden">
+              <span ${i18nAttr('pairFallbackHint')}>${escapeHtml(t.pairFallbackHint)}</span>
+            </div>
           </div>
         </div>
 
@@ -2060,22 +2091,19 @@ export function renderPairingLandingPage(params: {
           <span id="land-countdown" class="sub num">${escapeHtml(countdownInit)}</span>
           <button type="button" id="land-copy-link" ${i18nAttr('copyPairLink')}>${escapeHtml(t.copyPairLink)}</button>
         </div>
+        <p id="land-copy-hint" class="pair-copy-hint hidden" ${i18nAttr('pairCopiedHint')}>${escapeHtml(t.pairCopiedHint)}</p>
 
-        <details class="fold" id="first-time-install">
+        <details class="fold hidden" id="first-time-install">
           <summary><span ${i18nAttr('landingManualFold')}>${escapeHtml(t.landingManualFold)}</span></summary>
           <div class="fold-body">
-            <div id="land-raw" class="code-box mono"></div>
-            <div class="row-end">
-              <button type="button" id="land-copy-raw" ${i18nAttr('copyRawCodeBtn')}>${escapeHtml(t.copyRawCodeBtn)}</button>
-            </div>
-            <div id="guide-unix" class="stack hidden" style="gap:8px;padding-top:6px;border-top:1px solid var(--border)">
+            <div id="guide-unix" class="stack hidden" style="gap:8px">
               <span class="step-note" ${i18nAttr('landingCliFold')}>${escapeHtml(t.landingCliFold)}</span>
               <div class="code-box mono">${escapeHtml(macLinuxCmd)}</div>
               <div class="row-end">
                 <button type="button" data-copy-text="${escapeHtml(macLinuxCmd)}" ${i18nAttr('landingCopyCmd')}>${escapeHtml(t.landingCopyCmd)}</button>
               </div>
             </div>
-            <div id="guide-win" class="stack hidden" style="gap:8px;padding-top:6px;border-top:1px solid var(--border)">
+            <div id="guide-win" class="stack hidden" style="gap:8px">
               <span class="step-note" ${i18nAttr('landingCliFold')}>${escapeHtml(t.landingCliFold)}</span>
               <div class="code-box mono">${escapeHtml(windowsCmd)}</div>
               <div class="row-end">
@@ -2088,21 +2116,17 @@ export function renderPairingLandingPage(params: {
 
   const legacyBratFlowHtml = `
       <div id="land-main" class="stack">
-        <a id="land-open-btn" class="btn primary" href="#" ${i18nAttr('openObsidianPair')}>${escapeHtml(t.openObsidianPair)}</a>
+        <div id="wechat-warn" class="msg warn" ${i18nAttr('landingWechatWarn')}>${escapeHtml(t.landingWechatWarn)}</div>
+        <a id="land-open-btn" class="btn primary" href="#"><span id="land-open-label" ${i18nAttr('openObsidianPair')}>${escapeHtml(t.openObsidianPair)}</span></a>
+        <p class="pair-hint-note" ${i18nAttr('pairActiveVaultNote')}>${escapeHtml(t.pairActiveVaultNote)}</p>
+        <div id="land-fallback" class="pair-fallback-box hidden">
+          <span ${i18nAttr('pairFallbackHint')}>${escapeHtml(t.pairFallbackHint)}</span>
+        </div>
         <div class="row-between">
           <span id="land-countdown" class="sub num">${escapeHtml(countdownInit)}</span>
           <button type="button" id="land-copy-link" ${i18nAttr('copyPairLink')}>${escapeHtml(t.copyPairLink)}</button>
         </div>
-
-        <details class="fold">
-          <summary><span ${i18nAttr('copyRawCodeTitle')}>${escapeHtml(t.copyRawCodeTitle)}</span></summary>
-          <div class="fold-body">
-            <div id="land-raw" class="code-box mono"></div>
-            <div class="row-end">
-              <button type="button" id="land-copy-raw" ${i18nAttr('copyRawCodeBtn')}>${escapeHtml(t.copyRawCodeBtn)}</button>
-            </div>
-          </div>
-        </details>
+        <p id="land-copy-hint" class="pair-copy-hint hidden" ${i18nAttr('pairCopiedHint')}>${escapeHtml(t.pairCopiedHint)}</p>
 
         <details class="fold" id="first-time-install">
           <summary><span ${i18nAttr('landingFirstTimeTitle')}>${escapeHtml(t.landingFirstTimeTitle)}</span></summary>
@@ -2166,13 +2190,23 @@ export function renderPairingLandingPage(params: {
     const t = (k, v) => window.__EDGE_SYNC_T__(k, v);
 
     const msgEl = document.getElementById('land-msg');
+    const wechatWarnEl = document.getElementById('wechat-warn');
     const openBtn = document.getElementById('land-open-btn');
-    const rawEl = document.getElementById('land-raw');
+    const openLabelEl = document.getElementById('land-open-label');
+    const fallbackEl = document.getElementById('land-fallback');
+    const copyHintEl = document.getElementById('land-copy-hint');
     const cdEl = document.getElementById('land-countdown');
     const installDetails = document.getElementById('first-time-install');
     const installBtn = document.getElementById('land-install-btn');
+    const stepInstallCard = document.getElementById('step-install');
+    const step1Badge = document.getElementById('step1-badge');
     const stepPairCard = document.getElementById('step-pair');
     const returnedHint = document.getElementById('land-returned-hint');
+
+    const ua = navigator.userAgent || '';
+    if (wechatWarnEl && /MicroMessenger/i.test(ua)) {
+      wechatWarnEl.classList.add('show');
+    }
 
     const hashStr = window.location.hash.startsWith('#') ? window.location.hash.slice(1) : window.location.hash;
     const hashParams = new URLSearchParams(hashStr);
@@ -2180,10 +2214,13 @@ export function renderPairingLandingPage(params: {
     const username = (hashParams.get('u') || '').trim();
 
     function detectPlatform() {
-      const ua = navigator.userAgent || '';
       if (/iPhone|iPad|iPod|Android/i.test(ua)) return 'mobile';
       if (/Windows/i.test(ua)) return 'win';
       return 'unix';
+    }
+    const platformKind = detectPlatform();
+    if (OFFICIAL_MARKET && installDetails && platformKind !== 'mobile') {
+      installDetails.classList.remove('hidden');
     }
     function selectPlatform(kind) {
       ['unix', 'win', 'mobile'].forEach((k) => {
@@ -2194,7 +2231,7 @@ export function renderPairingLandingPage(params: {
         b.classList.toggle('active', b.getAttribute('data-switch-os') === kind);
       });
     }
-    selectPlatform(detectPlatform());
+    selectPlatform(platformKind);
     document.querySelectorAll('[data-switch-os]').forEach((b) => {
       b.addEventListener('click', () => selectPlatform(b.getAttribute('data-switch-os')));
     });
@@ -2211,6 +2248,8 @@ export function renderPairingLandingPage(params: {
       installBtn.addEventListener('click', () => { clickedInstall = true; });
       document.addEventListener('visibilitychange', () => {
         if (clickedInstall && document.visibilityState === 'visible') {
+          if (stepInstallCard) stepInstallCard.classList.add('is-done');
+          if (step1Badge) step1Badge.textContent = '✓';
           if (stepPairCard) stepPairCard.classList.add('is-ready');
           if (returnedHint) returnedHint.classList.remove('hidden');
         }
@@ -2236,15 +2275,32 @@ export function renderPairingLandingPage(params: {
     });
     const deepLink = window.EdgeSyncCrypto.buildPairingDeepLink(encoded);
     openBtn.href = deepLink;
-    rawEl.textContent = encoded;
+
+    let openFallbackTimer = null;
+    openBtn.addEventListener('click', () => {
+      if (openFallbackTimer) clearTimeout(openFallbackTimer);
+      if (openLabelEl) openLabelEl.textContent = t('pairSendingObsidian');
+      openFallbackTimer = setTimeout(() => {
+        openFallbackTimer = null;
+        if (document.visibilityState === 'visible') {
+          if (openLabelEl) openLabelEl.textContent = t(OFFICIAL_MARKET ? 'landingStep2Btn' : 'openObsidianPair');
+          if (fallbackEl) fallbackEl.classList.remove('hidden');
+        }
+      }, 2000);
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden' && openFallbackTimer) {
+        clearTimeout(openFallbackTimer);
+        openFallbackTimer = null;
+      } else if (document.visibilityState === 'visible' && openLabelEl) {
+        openLabelEl.textContent = t(OFFICIAL_MARKET ? 'landingStep2Btn' : 'openObsidianPair');
+      }
+    });
 
     document.getElementById('land-copy-link').onclick = async () => {
       await navigator.clipboard.writeText(window.location.href);
       document.getElementById('land-copy-link').textContent = t('copied');
-    };
-    document.getElementById('land-copy-raw').onclick = async () => {
-      await navigator.clipboard.writeText(encoded);
-      document.getElementById('land-copy-raw').textContent = t('copied');
+      if (copyHintEl) copyHintEl.classList.remove('hidden');
     };
 
     let cdTimer = null;
@@ -2260,17 +2316,6 @@ export function renderPairingLandingPage(params: {
     renderCountdown();
     cdTimer = setInterval(renderCountdown, 1000);
     window.addEventListener('edge-sync-locale-change', renderCountdown);
-
-    try {
-      window.location.href = deepLink;
-    } catch (_) {}
-    if (!OFFICIAL_MARKET && installDetails) {
-      setTimeout(() => {
-        if (document.visibilityState === 'visible') {
-          installDetails.open = true;
-        }
-      }, 2000);
-    }
   })();
   </script>`;
   return layout(t.landingTitle, 'landingTitle', body, locale, false);
@@ -2348,20 +2393,13 @@ export function renderInvitePage(params: {
         <a class="btn" href="${escapeHtml(`obsidian://show-plugin?id=${PLUGIN_ID}`)}">${ICON_DOWNLOAD}<span ${i18nAttr('inviteInstallBtn')}>${escapeHtml(t.inviteInstallBtn)}</span></a>
       </div>
       <a id="deeplink" class="btn primary" href="#" ${i18nAttr('openObsidianPair')}>${escapeHtml(t.openObsidianPair)}</a>
+      <p class="pair-hint-note" ${i18nAttr('pairActiveVaultNote')}>${escapeHtml(t.pairActiveVaultNote)}</p>
       <div id="qr-box" class="qr-box"></div>
       <div class="row-between">
         <span id="ttl-label" class="sub num">${escapeHtml(countdownInit)}</span>
         <button type="button" id="copy-link" ${i18nAttr('copyPairLink')}>${escapeHtml(t.copyPairLink)}</button>
       </div>
-      <details class="fold">
-        <summary><span ${i18nAttr('copyRawCodeTitle')}>${escapeHtml(t.copyRawCodeTitle)}</span></summary>
-        <div class="fold-body">
-          <div id="pair-text" class="recovery-box mono"></div>
-          <div class="row-end">
-            <button type="button" id="copy-pair" ${i18nAttr('copyRawCodeBtn')}>${escapeHtml(t.copyRawCodeBtn)}</button>
-          </div>
-        </div>
-      </details>
+      <p id="invite-copy-hint" class="pair-copy-hint hidden" ${i18nAttr('pairCopiedHint')}>${escapeHtml(t.pairCopiedHint)}</p>
       <hr style="border:none;border-top:1px solid var(--border);margin:4px 0" />
       <div class="stack" style="gap:8px">
         <div class="row-between">
@@ -2467,8 +2505,7 @@ export function renderInvitePage(params: {
         });
 
         document.getElementById('deeplink').href = deepLink;
-        document.getElementById('pair-text').textContent = encoded;
-        document.getElementById('qr-box').innerHTML = window.EdgeSyncCrypto.makeQrSvg(landingUrl, 210);
+        document.getElementById('qr-box').innerHTML = window.EdgeSyncCrypto.makeQrSvg(landingUrl, 200);
         document.getElementById('rk-text').textContent = recovery.formatted;
         document.getElementById('reg-card').classList.add('hidden');
         document.getElementById('done-card').classList.remove('hidden');
@@ -2476,10 +2513,7 @@ export function renderInvitePage(params: {
         document.getElementById('copy-link').onclick = async () => {
           await navigator.clipboard.writeText(landingUrl);
           document.getElementById('copy-link').textContent = t('copied');
-        };
-        document.getElementById('copy-pair').onclick = async () => {
-          await navigator.clipboard.writeText(encoded);
-          document.getElementById('copy-pair').textContent = t('copied');
+          document.getElementById('invite-copy-hint').classList.remove('hidden');
         };
         document.getElementById('copy-rk').onclick = async () => {
           await navigator.clipboard.writeText(recovery.formatted);
@@ -2749,24 +2783,6 @@ export function renderAdminPage(params: {
         <button type="button" data-close-dialog="pair-dialog" ${i18nAttr('close')}>${escapeHtml(t.close)}</button>
       </div>
       <div id="pd-msg" class="msg"></div>
-      <div id="pd-skeleton" class="stack hidden" aria-busy="true" aria-live="polite">
-        <div class="skel-primary-slot">
-          <span class="shimmer-text" ${i18nAttr('pdLoading')}>${escapeHtml(t.pdLoading)}</span>
-        </div>
-        <div class="qr-box skel-qr-box">
-          <div class="skel-block skel-qr" aria-hidden="true"></div>
-        </div>
-        <div class="row-between">
-          <div class="skel-block skel-line" style="width:118px" aria-hidden="true"></div>
-          <div class="skel-block skel-btn-sm" aria-hidden="true"></div>
-        </div>
-        <div class="fold-skel" aria-hidden="true">
-          <div class="skel-block skel-line" style="width:136px"></div>
-        </div>
-        <div class="row-end">
-          <button type="button" data-close-dialog="pair-dialog" ${i18nAttr('cancel')}>${escapeHtml(t.cancel)}</button>
-        </div>
-      </div>
       <form id="pd-form" class="stack" method="post" action="/api/auth/login">
         <p class="sub" style="margin:0" ${i18nAttr('pdSub')}>${escapeHtml(t.pdSub)}</p>
         <label>
@@ -2784,20 +2800,25 @@ export function renderAdminPage(params: {
       </form>
       <div id="pd-result" class="stack hidden">
         <a id="pd-deeplink" class="btn primary" href="#" ${i18nAttr('openObsidianPair')}>${escapeHtml(t.openObsidianPair)}</a>
-        <div id="pd-qr" class="qr-box"></div>
+        <p class="pair-hint-note" ${i18nAttr('pairActiveVaultNote')}>${escapeHtml(t.pairActiveVaultNote)}</p>
+        <div id="pd-fallback" class="pair-fallback-box hidden">
+          <span ${i18nAttr('pairFallbackHint')}>${escapeHtml(t.pairFallbackHint)}</span>
+          <div class="row-end">
+            <a class="btn" href="${escapeHtml(`obsidian://show-plugin?id=${PLUGIN_ID}`)}" ${i18nAttr('pairOpenPluginBtn')}>${escapeHtml(t.pairOpenPluginBtn)}</a>
+          </div>
+        </div>
+        <div class="qr-box">
+          <div id="pd-qr" class="qr-svg-wrap"></div>
+          <div id="pd-qr-wait" class="qr-wait-overlay" aria-hidden="true">
+            <span class="shimmer-text" ${i18nAttr('pdLoading')}>${escapeHtml(t.pdLoading)}</span>
+          </div>
+        </div>
         <div class="row-between">
           <span id="pd-countdown" class="sub num">${escapeHtml(countdownInit)}</span>
           <button type="button" id="pd-copy-link" ${i18nAttr('copyPairLink')}>${escapeHtml(t.copyPairLink)}</button>
+          <button type="button" id="pd-regen-btn" class="hidden" ${i18nAttr('pairRegenerateBtn')}>${escapeHtml(t.pairRegenerateBtn)}</button>
         </div>
-        <details class="fold">
-          <summary><span ${i18nAttr('copyRawCodeTitle')}>${escapeHtml(t.copyRawCodeTitle)}</span></summary>
-          <div class="fold-body">
-            <div id="pd-payload" class="recovery-box mono"></div>
-            <div class="row-end">
-              <button type="button" id="pd-copy-raw" ${i18nAttr('copyRawCodeBtn')}>${escapeHtml(t.copyRawCodeBtn)}</button>
-            </div>
-          </div>
-        </details>
+        <p id="pd-copy-hint" class="pair-copy-hint hidden" ${i18nAttr('pairCopiedHint')}>${escapeHtml(t.pairCopiedHint)}</p>
         <div class="row-end">
           <button type="button" class="primary" data-close-dialog="pair-dialog" ${i18nAttr('done')}>${escapeHtml(t.done)}</button>
         </div>
@@ -3369,19 +3390,29 @@ export function renderAdminPage(params: {
       }
     });
 
-    // Dialog 1: Admin Self Pairing
+    // Dialog 1: Admin Self Pairing (Zero-flash QR-only refresh + optimistic click + in-place regenerate)
     const pairDialog = document.getElementById('pair-dialog');
     const pdForm = document.getElementById('pd-form');
-    const pdSkeleton = document.getElementById('pd-skeleton');
     const pdResult = document.getElementById('pd-result');
     const pdMsg = document.getElementById('pd-msg');
     const pdPass = document.getElementById('pd-password');
     const pdSubmit = document.getElementById('pd-submit');
+    const pdDeepLinkBtn = document.getElementById('pd-deeplink');
+    const pdQrEl = document.getElementById('pd-qr');
+    const pdQrWaitEl = document.getElementById('pd-qr-wait');
+    const pdCopyLinkBtn = document.getElementById('pd-copy-link');
+    const pdRegenBtn = document.getElementById('pd-regen-btn');
+    const pdCopyHintEl = document.getElementById('pd-copy-hint');
+    const pdFallbackEl = document.getElementById('pd-fallback');
     let pdTimer = null;
     let pdDeadline = 0;
     let pdLockTimer = null;
     let pdLockLeft = 0;
+    let pdWaitRevealTimer = null;
+    let pdFallbackTimer = null;
     let pairReqSeq = 0;
+    let activePairLinks = null;
+    let pendingPairPromise = null;
 
     function setPdSubmitShimmer(active, label) {
       pdSubmit.disabled = active;
@@ -3397,22 +3428,36 @@ export function renderAdminPage(params: {
       }
     }
 
+    function clearQrWaitOverlay() {
+      if (pdWaitRevealTimer) { clearTimeout(pdWaitRevealTimer); pdWaitRevealTimer = null; }
+      pdQrWaitEl.classList.remove('is-visible');
+    }
+
     function resetPairDialog() {
       pairReqSeq += 1;
+      activePairLinks = null;
+      pendingPairPromise = null;
+      clearQrWaitOverlay();
       if (pdTimer) { clearInterval(pdTimer); pdTimer = null; }
       if (pdLockTimer) { clearInterval(pdLockTimer); pdLockTimer = null; }
+      if (pdFallbackTimer) { clearTimeout(pdFallbackTimer); pdFallbackTimer = null; }
       pdDeadline = 0;
       pdLockLeft = 0;
       pdPass.value = '';
       pdMsg.className = 'msg';
       pdMsg.textContent = '';
       setPdSubmitShimmer(false, t('pdSubmit'));
-      document.getElementById('pd-qr').innerHTML = '';
-      document.getElementById('pd-payload').textContent = '';
-      pdSkeleton.classList.add('hidden');
+      pdQrEl.innerHTML = '';
+      pdQrEl.classList.remove('is-qr-ready');
+      pdDeepLinkBtn.href = '#';
+      pdDeepLinkBtn.textContent = t('openObsidianPair');
+      pdCopyLinkBtn.textContent = t('copyPairLink');
+      pdCopyLinkBtn.classList.remove('hidden');
+      pdRegenBtn.classList.add('hidden');
+      pdCopyHintEl.classList.add('hidden');
+      pdFallbackEl.classList.add('hidden');
       pdForm.classList.remove('hidden');
       pdResult.classList.add('hidden');
-      pdResult.classList.remove('is-entering');
     }
     pairDialog.addEventListener('close', resetPairDialog);
 
@@ -3440,13 +3485,68 @@ export function renderAdminPage(params: {
       const left = Math.max(0, Math.ceil((pdDeadline - Date.now()) / 1000));
       if (left <= 0) {
         cdEl.textContent = t('pairExpiredHint');
+        pdCopyLinkBtn.classList.add('hidden');
+        pdRegenBtn.classList.remove('hidden');
         if (pdTimer) { clearInterval(pdTimer); pdTimer = null; }
       } else {
         cdEl.textContent = t('pairCountdownPrefix', { s: left });
+        pdCopyLinkBtn.classList.remove('hidden');
+        pdRegenBtn.classList.add('hidden');
       }
     }
 
+    function triggerPdDeepLink(deepLink) {
+      if (pdFallbackTimer) clearTimeout(pdFallbackTimer);
+      pdDeepLinkBtn.textContent = t('pairSendingObsidian');
+      window.location.href = deepLink;
+      pdFallbackTimer = setTimeout(() => {
+        pdFallbackTimer = null;
+        if (pairDialog.open && document.visibilityState === 'visible') {
+          pdDeepLinkBtn.textContent = t('openObsidianPair');
+          pdFallbackEl.classList.remove('hidden');
+        }
+      }, 2000);
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden' && pdFallbackTimer) {
+        clearTimeout(pdFallbackTimer);
+        pdFallbackTimer = null;
+      } else if (document.visibilityState === 'visible' && pairDialog.open) {
+        pdDeepLinkBtn.textContent = t('openObsidianPair');
+      }
+    });
+
+    pdDeepLinkBtn.addEventListener('click', async (e) => {
+      e.preventDefault();
+      if (activePairLinks && activePairLinks.deepLink) {
+        triggerPdDeepLink(activePairLinks.deepLink);
+        return;
+      }
+      if (pendingPairPromise) {
+        pdDeepLinkBtn.textContent = t('pairSendingObsidian');
+        const resolved = await pendingPairPromise;
+        if (resolved && resolved.deepLink && pairDialog.open) {
+          triggerPdDeepLink(resolved.deepLink);
+        } else if (pairDialog.open) {
+          pdDeepLinkBtn.textContent = t('openObsidianPair');
+        }
+      }
+    });
+
+    pdCopyLinkBtn.addEventListener('click', async () => {
+      let links = activePairLinks;
+      if (!links && pendingPairPromise) {
+        links = await pendingPairPromise;
+      }
+      if (!links || !links.landingUrl) return;
+      await navigator.clipboard.writeText(links.landingUrl);
+      pdCopyLinkBtn.textContent = t('copied');
+      pdCopyHintEl.classList.remove('hidden');
+    });
+
     function showPairResult(vaultKeyB64, pairData) {
+      clearQrWaitOverlay();
       const encoded = window.EdgeSyncCrypto.encodePairingPayload({
         serverUrl: window.location.origin,
         pairingCode: pairData.pairingCode,
@@ -3461,44 +3561,50 @@ export function renderAdminPage(params: {
         vaultKey: vaultKeyB64,
         username: ADMIN_USERNAME,
       });
-      document.getElementById('pd-deeplink').href = deepLink;
-      document.getElementById('pd-payload').textContent = encoded;
-      document.getElementById('pd-qr').innerHTML = window.EdgeSyncCrypto.makeQrSvg(landingUrl, 200);
+      activePairLinks = { deepLink, landingUrl };
+      pdDeepLinkBtn.href = deepLink;
+      pdDeepLinkBtn.textContent = t('openObsidianPair');
+      pdQrEl.classList.remove('is-qr-ready');
+      pdQrEl.innerHTML = window.EdgeSyncCrypto.makeQrSvg(landingUrl, 200);
+      void pdQrEl.offsetWidth;
+      pdQrEl.classList.add('is-qr-ready');
       pdPass.value = '';
       setPdSubmitShimmer(false, t('pdSubmit'));
-      pdSkeleton.classList.add('hidden');
       pdForm.classList.add('hidden');
       pdResult.classList.remove('hidden');
-      pdResult.classList.remove('is-entering');
-      void pdResult.offsetWidth;
-      pdResult.classList.add('is-entering');
-
-      const copyLinkBtn = document.getElementById('pd-copy-link');
-      copyLinkBtn.textContent = t('copyPairLink');
-      copyLinkBtn.onclick = async () => {
-        await navigator.clipboard.writeText(landingUrl);
-        copyLinkBtn.textContent = t('copied');
-      };
-      const copyRawBtn = document.getElementById('pd-copy-raw');
-      copyRawBtn.textContent = t('copyRawCodeBtn');
-      copyRawBtn.onclick = async () => {
-        await navigator.clipboard.writeText(encoded);
-        copyRawBtn.textContent = t('copied');
-      };
+      pdCopyLinkBtn.textContent = t('copyPairLink');
+      pdCopyLinkBtn.classList.remove('hidden');
+      pdRegenBtn.classList.add('hidden');
+      pdCopyHintEl.classList.add('hidden');
+      pdFallbackEl.classList.add('hidden');
+      if (pdTimer) clearInterval(pdTimer);
       pdDeadline = pairData.expiresAt;
       renderPdCountdown();
       pdTimer = setInterval(renderPdCountdown, 1000);
+      return activePairLinks;
     }
 
-    async function handlePairSelfClick() {
-      resetPairDialog();
+    function requestPairWithCachedKey(cachedVk) {
       const seq = ++pairReqSeq;
-      const cachedVk = readCachedVaultKey();
-      if (cachedVk) {
-        pdForm.classList.add('hidden');
-        pdResult.classList.add('hidden');
-        pdSkeleton.classList.remove('hidden');
-        openDialog(pairDialog);
+      activePairLinks = null;
+      pdQrEl.innerHTML = '';
+      pdQrEl.classList.remove('is-qr-ready');
+      pdCopyLinkBtn.textContent = t('copyPairLink');
+      pdCopyLinkBtn.classList.remove('hidden');
+      pdRegenBtn.classList.add('hidden');
+      pdCopyHintEl.classList.add('hidden');
+      pdFallbackEl.classList.add('hidden');
+      document.getElementById('pd-countdown').textContent = t('pairCountdownPrefix', { s: ${PAIRING_TTL_SECONDS} });
+
+      // Anti-flash gate: only reveal subtle QR wait shimmer if request takes >150ms
+      clearQrWaitOverlay();
+      pdWaitRevealTimer = setTimeout(() => {
+        if (seq === pairReqSeq && pairDialog.open && !activePairLinks) {
+          pdQrWaitEl.classList.add('is-visible');
+        }
+      }, 150);
+
+      pendingPairPromise = (async () => {
         try {
           const pairRes = await fetch('/api/pairing/create', {
             method: 'POST',
@@ -3506,11 +3612,11 @@ export function renderAdminPage(params: {
             body: JSON.stringify({ deviceName: 'Admin Self Pair' }),
           });
           const pairData = await pairRes.json();
-          if (seq !== pairReqSeq || !pairDialog.open) return;
+          if (seq !== pairReqSeq || !pairDialog.open) return null;
           if (pairRes.ok) {
-            showPairResult(cachedVk, pairData);
-            return;
+            return showPairResult(cachedVk, pairData);
           }
+          clearQrWaitOverlay();
           if (pairRes.status === 401) {
             clearCachedVaultKey();
             pdMsg.textContent = t('pdSessionExpired');
@@ -3519,13 +3625,38 @@ export function renderAdminPage(params: {
           }
           pdMsg.className = 'msg show err';
         } catch (_) {
-          if (seq !== pairReqSeq || !pairDialog.open) return;
+          if (seq !== pairReqSeq || !pairDialog.open) return null;
+          clearQrWaitOverlay();
           pdMsg.textContent = t('networkError');
           pdMsg.className = 'msg show err';
         }
-        pdSkeleton.classList.add('hidden');
+        pdResult.classList.add('hidden');
         pdForm.classList.remove('hidden');
         pdPass.focus();
+        return null;
+      })();
+      return pendingPairPromise;
+    }
+
+    pdRegenBtn.addEventListener('click', () => {
+      const cachedVk = readCachedVaultKey();
+      if (cachedVk) {
+        void requestPairWithCachedKey(cachedVk);
+      } else {
+        pdResult.classList.add('hidden');
+        pdForm.classList.remove('hidden');
+        pdPass.focus();
+      }
+    });
+
+    async function handlePairSelfClick() {
+      resetPairDialog();
+      const cachedVk = readCachedVaultKey();
+      if (cachedVk) {
+        pdForm.classList.add('hidden');
+        pdResult.classList.remove('hidden');
+        openDialog(pairDialog);
+        void requestPairWithCachedKey(cachedVk);
         return;
       }
       openDialog(pairDialog);

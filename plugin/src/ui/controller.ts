@@ -26,6 +26,12 @@ export interface VersionUpdateNotice {
   releaseUrl: string;
 }
 
+export type DeepLinkPairingState =
+  | { phase: "idle" }
+  | { phase: "connecting" }
+  | { phase: "success"; identity: string }
+  | { phase: "error"; message: string };
+
 export interface PluginUIController {
   readonly app: App;
   readonly isMobile: boolean;
@@ -37,6 +43,8 @@ export interface PluginUIController {
   getSyncState(): SyncPersistentState;
   getStatus(): SyncStatusState;
   onStatusChange(listener: (status: SyncStatusState) => void): () => void;
+  getDeepLinkState(): DeepLinkPairingState;
+  onDeepLinkStateChange(listener: (state: DeepLinkPairingState) => void): () => void;
 
   /** Connect via pasted HTTPS landing link, obsidian:// deep link, or raw edgesync1: pairing code */
   connectWithPairingInput(rawInput: string): Promise<void>;

@@ -7,7 +7,11 @@ import {
   LANGUAGE_LABELS,
 } from "../i18n";
 import { isPaired, type SyncStatusState } from "../types";
-import type { PluginUIController, VersionUpdateNotice } from "./controller";
+import type {
+  DeepLinkPairingState,
+  PluginUIController,
+  VersionUpdateNotice,
+} from "./controller";
 import { DisconnectConfirmModal } from "./disconnect-modal";
 import { ManualLoginModal, PairingQrModal } from "./pairing-modal";
 
@@ -19,6 +23,7 @@ import { ManualLoginModal, PairingQrModal } from "./pairing-modal";
 export class EdgeSyncSettingTab extends PluginSettingTab {
   private readonly controller: PluginUIController;
   private unsubscribeStatus: (() => void) | null = null;
+  private unsubscribeDeepLink: (() => void) | null = null;
   private versionCheckSeq = 0;
 
   constructor(plugin: Plugin, controller: PluginUIController) {
@@ -43,6 +48,8 @@ export class EdgeSyncSettingTab extends PluginSettingTab {
   private cleanupSubscriptions(): void {
     this.unsubscribeStatus?.();
     this.unsubscribeStatus = null;
+    this.unsubscribeDeepLink?.();
+    this.unsubscribeDeepLink = null;
     this.versionCheckSeq++;
   }
 
@@ -109,10 +116,44 @@ export class EdgeSyncSettingTab extends PluginSettingTab {
     }
   }
 
+  private renderDeepLinkBanner(card: HTMLElement): void {
+    const banner = card.createDiv({
+      cls: "edge-sync-deeplink-banner edge-sync-hidden",
+    });
+
+    const applyState = (dl: DeepLinkPairingState) => {
+      banner.className = "edge-sync-deeplink-banner";
+      if (dl.phase === "idle") {
+        banner.addClass("edge-sync-hidden");
+        banner.textContent = "";
+        return;
+      }
+      if (dl.phase === "connecting") {
+        banner.addClass("is-connecting");
+        banner.textContent = this.controller.t("settings.deepLinkConnecting");
+        return;
+      }
+      if (dl.phase === "success") {
+        banner.addClass("is-success");
+        banner.textContent = this.controller.t("settings.deepLinkSuccess", {
+          identity: dl.identity,
+        });
+        return;
+      }
+      banner.addClass("is-error");
+      banner.textContent = dl.message;
+    };
+
+    applyState(this.controller.getDeepLinkState());
+    this.unsubscribeDeepLink = this.controller.onDeepLinkStateChange(applyState);
+  }
+
   private renderConnectionCard(parent: HTMLElement): void {
     const settings = this.controller.getSettings();
     const state = this.controller.getSyncState();
     const card = parent.createDiv({ cls: "edge-sync-card" });
+
+    this.renderDeepLinkBanner(card);
 
     if (!isPaired(settings)) {
       // Spacious vertical unpaired layout (zero squeeze on mobile, native Obsidian Setting heading)

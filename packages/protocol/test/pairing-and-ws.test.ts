@@ -105,6 +105,19 @@ describe('Pairing payload codec, 5-minute TTL & zero-knowledge landing URLs', ()
     expect(parseAnyPairingInput(deepLink)).toEqual(expected);
     expect(parseAnyPairingInput(bareCode)).toEqual(expected);
     expect(decodePairingPayload(landingUrl)).toEqual(expected);
+
+    // Mobile clipboard resilience: zero-width chars, share text wrapper, ?lang=, %23 hash, &amp;, line breaks
+    const withZeroWidth = `\u200B\uFEFF${landingUrl}\u200B`;
+    expect(parseAnyPairingInput(withZeroWidth)).toEqual(expected);
+
+    const wrappedShareText = `Edge Sync 配对链接：\n「${landingUrl}」。`;
+    expect(parseAnyPairingInput(wrappedShareText)).toEqual(expected);
+
+    const encodedHashUrl = landingUrl.replace('#', '%23').replace('&', '&amp;');
+    expect(parseAnyPairingInput(encodedHashUrl)).toEqual(expected);
+
+    const withLangQuery = landingUrl.replace('#', '?lang=zh-CN#');
+    expect(parseAnyPairingInput(withLangQuery)).toEqual(expected);
   });
 
   it('roundtrips compact QR pairing payload with optional vaultKey and sessionToken', () => {

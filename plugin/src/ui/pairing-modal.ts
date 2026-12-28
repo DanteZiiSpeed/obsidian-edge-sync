@@ -94,62 +94,46 @@ export class PairingQrModal extends Modal {
 
     const copyLandingBtn = wrap.createEl("button", {
       cls: "mod-cta edge-sync-full-btn",
+      type: "button",
       text: this.controller.t("qr.copyLandingLink"),
     });
+    copyLandingBtn.dataset.role = "copy-link";
     copyLandingBtn.addEventListener("click", () => {
       void (async () => {
         if (!this.session) return;
+        if (this.session.expiresAt <= Date.now()) {
+          this.renderLoading();
+          await this.loadSession();
+          return;
+        }
         try {
           await navigator.clipboard.writeText(this.session.landingUrl);
           copyLandingBtn.textContent = this.controller.t("qr.copied");
           window.setTimeout(() => {
-            copyLandingBtn.textContent = this.controller.t("qr.copyLandingLink");
+            if (this.session && this.session.expiresAt > Date.now()) {
+              copyLandingBtn.textContent = this.controller.t("qr.copyLandingLink");
+            }
           }, 1600);
         } catch {
           // Fallback: text box is already user-select: all
         }
       })();
     });
-
-    // Collapsible raw `edgesync1:...` pairing code fallback
-    const rawDetails = wrap.createEl("details", { cls: "edge-sync-raw-details" });
-    rawDetails.createEl("summary", {
-      cls: "edge-sync-raw-summary",
-      text: this.controller.t("qr.rawCodeSummary"),
-    });
-    const rawBody = rawDetails.createDiv({ cls: "edge-sync-raw-body" });
-    rawBody.createDiv({
-      cls: "edge-sync-qr-code-text",
-      text: this.session.rawPairingCode,
-    });
-    const copyRawBtn = rawBody.createEl("button", {
-      type: "button",
-      text: this.controller.t("qr.copyRawCode"),
-    });
-    copyRawBtn.addEventListener("click", () => {
-      void (async () => {
-        if (!this.session) return;
-        try {
-          await navigator.clipboard.writeText(this.session.rawPairingCode);
-          copyRawBtn.textContent = this.controller.t("qr.copied");
-          window.setTimeout(() => {
-            copyRawBtn.textContent = this.controller.t("qr.copyRawCode");
-          }, 1600);
-        } catch {
-          // Fallback: text box is selectable
-        }
-      })();
-    });
   }
 
   private startCountdown(): void {
+    if (this.timerId !== null) {
+      window.clearInterval(this.timerId);
+    }
     this.timerId = window.setInterval(() => {
       if (!this.session) return;
       const remaining = this.session.expiresAt - Date.now();
       const el = this.contentEl.querySelector<HTMLElement>('[data-role="countdown"]');
+      const btn = this.contentEl.querySelector<HTMLButtonElement>('[data-role="copy-link"]');
       if (!el) return;
       if (remaining <= 0) {
         el.textContent = this.controller.t("qr.expired");
+        if (btn) btn.textContent = this.controller.t("qr.regenerate");
         if (this.timerId !== null) {
           window.clearInterval(this.timerId);
           this.timerId = null;

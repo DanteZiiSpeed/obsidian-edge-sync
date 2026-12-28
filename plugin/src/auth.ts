@@ -28,9 +28,16 @@ export class PasswordCheckError extends Error {
 }
 
 export class PairingExpiredError extends Error {
-  constructor(message = "配对码已过期或已失效，请重新生成") {
+  constructor(message = "配对链接已过期或已失效，请重新生成") {
     super(message);
     this.name = "PairingExpiredError";
+  }
+}
+
+export class PairingFormatError extends Error {
+  constructor(message = "未识别到有效的配对链接，请完整复制后重试。") {
+    super(message);
+    this.name = "PairingFormatError";
   }
 }
 
@@ -198,10 +205,15 @@ export async function redeemPairingPayload(
   deviceName: string,
   locale: SupportedLocale = "zh-CN"
 ): Promise<AuthSessionCredentials> {
-  const payload =
-    typeof input === "string"
-      ? parseAnyPairingInput(input)
-      : parsePairingDeepLink(input);
+  let payload: PairingPayload;
+  try {
+    payload =
+      typeof input === "string"
+        ? parseAnyPairingInput(input)
+        : parsePairingDeepLink(input);
+  } catch {
+    throw new PairingFormatError(translate(locale, "error.pairingUnrecognized"));
+  }
 
   if (payload.expiresAt !== undefined && Date.now() > payload.expiresAt) {
     throw new PairingExpiredError(translate(locale, "error.pairingExpired"));

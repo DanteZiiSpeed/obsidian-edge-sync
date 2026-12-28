@@ -264,7 +264,11 @@ describe('Embedded SSR Web UI v0.3.0: Account Capsule, 0ms i18n, /p/:code & PWA'
     expect(officialHtml).toContain('obsidian://show-plugin?id=edge-sync');
     expect(officialHtml).toContain('id="step-install"');
     expect(officialHtml).toContain('id="step-pair"');
+    expect(officialHtml).toContain('id="wechat-warn"');
+    expect(officialHtml).toContain('id="land-fallback"');
     expect(officialHtml).toContain('visibilitychange');
+    expect(officialHtml).not.toContain('window.location.href = deepLink');
+    expect(officialHtml).not.toContain('id="land-raw"');
     expect(officialHtml).not.toContain('obsidian://show-plugin?id=obsidian-edge-sync');
     expect(officialHtml).not.toContain('obsidian42-brat');
   });
@@ -365,7 +369,12 @@ describe('Embedded SSR Web UI v0.3.0: Account Capsule, 0ms i18n, /p/:code & PWA'
     expect(adminHtml).toContain('body:has(dialog[open]:not(.is-closing)) main');
     expect(adminHtml).toContain('--sheet-drag-y');
     expect(adminHtml).toContain('--modal-origin-y');
-    expect(adminHtml).toContain('id="pd-skeleton"');
+    expect(adminHtml).toContain('id="pd-qr-wait"');
+    expect(adminHtml).toContain('id="pd-regen-btn"');
+    expect(adminHtml).toContain('id="pd-fallback"');
+    expect(adminHtml).toContain('id="pd-copy-hint"');
+    expect(adminHtml).not.toContain('id="pd-skeleton"');
+    expect(adminHtml).not.toContain('id="pd-copy-raw"');
     expect(adminHtml).toContain('shimmer-text');
     expect(adminHtml).toContain('is-shimmering');
     expect(adminHtml).toContain('to { opacity: 1; transform: none; }');

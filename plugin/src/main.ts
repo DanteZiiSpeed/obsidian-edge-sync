@@ -8,7 +8,7 @@ import {
   redeemPairingPayload,
   type AuthSessionCredentials,
 } from "./auth";
-import { bytesToUtf8 } from "./format";
+import { bytesToUtf8, extractDomain } from "./format";
 import { resolveActiveLocale, translate, type I18nKey } from "./i18n";
 import { RealtimeClient } from "./realtime";
 import { isTextFilePath, SyncEngine } from "./sync-engine";
@@ -25,6 +25,7 @@ import {
 } from "./types";
 import { ConflictModal } from "./ui/conflict-modal";
 import type {
+  DeepLinkPairingState,
   PairingSessionResult,
   PluginUIController,
   VersionUpdateNotice,
@@ -48,6 +49,9 @@ export default class EdgeSyncPlugin extends Plugin implements PluginUIController
   private settingTab: EdgeSyncSettingTab | null = null;
   private readonly statusListeners = new Set<(status: SyncStatusState) => void>();
   private readonly localeListeners = new Set<() => void>();
+  private readonly deepLinkListeners = new Set<(state: DeepLinkPairingState) => void>();
+  private deepLinkState: DeepLinkPairingState = { phase: "idle" };
+  private deepLinkResetTimer: number | null = null;
   private obsidianPollTimer: number | null = null;
 
   get isMobile(): boolean {
@@ -106,34 +110,43 @@ export default class EdgeSyncPlugin extends Plugin implements PluginUIController
     this.addSettingTab(this.settingTab);
 
     // 3. One-click pairing handler: obsidian://edge-sync-pair?...
+    // Always navigates deterministically to the Edge Sync settings page with optimistic live feedback.
     this.registerObsidianProtocolHandler(DEEP_LINK_ACTION, (params) => {
       void (async () => {
+        this.setDeepLinkState({ phase: "connecting" });
+        this.openSettings();
         try {
-          await this.applyCredentials(
-            await redeemPairingPayload(
-              this.api,
-              params,
-              this.syncSettings.deviceName,
-              this.getLocale()
-            )
+          const creds = await redeemPairingPayload(
+            this.api,
+            params,
+            this.syncSettings.deviceName,
+            this.getLocale()
           );
+          await this.applyCredentials(creds);
+          const identity = `${creds.username}@${extractDomain(creds.serverUrl)}`;
+          this.setDeepLinkState({ phase: "success", identity });
           this.settingTab?.display();
+          this.scheduleDeepLinkBannerAutoClear();
         } catch (err) {
+          const errMessage =
+            err instanceof Error ? err.message : this.t("error.pairingFailedScope");
+          this.setDeepLinkState({ phase: "error", message: errMessage });
           if (err instanceof PasswordCheckError) {
             this.emitCustomStatus({
               phase: "password_error",
               title: this.t("panel.passwordError.title"),
-              scope: err.message,
+              scope: errMessage,
               conflictCount: this.syncState.conflicts.length,
             });
           } else {
             this.emitCustomStatus({
               phase: "error",
               title: this.t("error.pairingFailedTitle"),
-              scope: err instanceof Error ? err.message : this.t("error.pairingFailedScope"),
+              scope: errMessage,
               conflictCount: this.syncState.conflicts.length,
             });
           }
+          this.settingTab?.display();
         }
       })();
     });
@@ -235,6 +248,10 @@ export default class EdgeSyncPlugin extends Plugin implements PluginUIController
       window.clearInterval(this.obsidianPollTimer);
       this.obsidianPollTimer = null;
     }
+    if (this.deepLinkResetTimer !== null) {
+      window.clearTimeout(this.deepLinkResetTimer);
+      this.deepLinkResetTimer = null;
+    }
     this.realtime?.dispose();
     this.realtime = null;
     this.syncEngine?.dispose();
@@ -242,6 +259,7 @@ export default class EdgeSyncPlugin extends Plugin implements PluginUIController
     this.statusIndicator = null;
     this.statusListeners.clear();
     this.localeListeners.clear();
+    this.deepLinkListeners.clear();
   }
 
   private async loadPersistedData(): Promise<void> {
@@ -364,6 +382,26 @@ export default class EdgeSyncPlugin extends Plugin implements PluginUIController
     this.startSessionServices();
   }
 
+  private setDeepLinkState(next: DeepLinkPairingState): void {
+    if (this.deepLinkResetTimer !== null) {
+      window.clearTimeout(this.deepLinkResetTimer);
+      this.deepLinkResetTimer = null;
+    }
+    this.deepLinkState = next;
+    for (const listener of this.deepLinkListeners) {
+      listener(next);
+    }
+  }
+
+  private scheduleDeepLinkBannerAutoClear(): void {
+    this.deepLinkResetTimer = window.setTimeout(() => {
+      this.deepLinkResetTimer = null;
+      if (this.deepLinkState.phase === "success") {
+        this.setDeepLinkState({ phase: "idle" });
+      }
+    }, 5500);
+  }
+
   private emitCustomStatus(status: SyncStatusState): void {
     for (const listener of this.statusListeners) {
       listener(status);
@@ -388,6 +426,17 @@ export default class EdgeSyncPlugin extends Plugin implements PluginUIController
     this.statusListeners.add(listener);
     return () => {
       this.statusListeners.delete(listener);
+    };
+  }
+
+  getDeepLinkState(): DeepLinkPairingState {
+    return this.deepLinkState;
+  }
+
+  onDeepLinkStateChange(listener: (state: DeepLinkPairingState) => void): () => void {
+    this.deepLinkListeners.add(listener);
+    return () => {
+      this.deepLinkListeners.delete(listener);
     };
   }
 

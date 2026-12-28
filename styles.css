@@ -1,4 +1,4 @@
-/* Edge Sync — Restrained, zero-noise, tabular-nums UI styles (v0.3.3 Desktop + Mobile) */
+/* Edge Sync — Restrained, zero-noise, tabular-nums UI styles (v0.3.4 Desktop + Mobile) */
 
 .edge-sync-settings,
 .edge-sync-settings *,
@@ -35,11 +35,41 @@
 
 .edge-sync-hidden,
 .edge-sync-settings .edge-sync-hidden,
+.edge-sync-settings .edge-sync-deeplink-banner.edge-sync-hidden,
 .edge-sync-settings .edge-sync-error-inline.edge-sync-hidden,
 .edge-sync-settings .edge-sync-update-slot.edge-sync-hidden,
 .edge-sync-form .edge-sync-error-inline.edge-sync-hidden,
 .modal .edge-sync-hidden {
   display: none;
+}
+
+.edge-sync-deeplink-banner {
+  padding: 10px 12px;
+  border-radius: var(--radius-s, 6px);
+  font-size: var(--font-ui-small, 13px);
+  line-height: 1.45;
+  margin-bottom: 12px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  color: var(--text-normal);
+  text-wrap: pretty;
+}
+
+.edge-sync-deeplink-banner.is-connecting {
+  color: var(--text-muted);
+}
+
+.edge-sync-deeplink-banner.is-success {
+  border-color: var(--color-green, #16a34a);
+  background: rgba(22, 163, 74, 0.08);
+  color: var(--color-green, #16a34a);
+  font-weight: 500;
+}
+
+.edge-sync-deeplink-banner.is-error {
+  border-color: var(--text-error);
+  background: rgba(220, 38, 38, 0.08);
+  color: var(--text-error);
 }
 
 /* Status bar / mobile top bar single universal icon */
