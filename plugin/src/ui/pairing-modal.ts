@@ -2,11 +2,13 @@ import { Modal } from "obsidian";
 import { ApiError } from "../api-client";
 import { RateLimitError } from "../auth";
 import { formatCountdown } from "../format";
+import { renderQrSvgElement } from "../qr";
 import type { PairingSessionResult, PluginUIController } from "./controller";
+import { createEyeIconEl } from "./icons";
 
 /**
  * 5-minute ephemeral QR + HTTPS landing URL modal for pairing a new device from an already-paired device.
- * Primary copy button copies the zero-knowledge HTTPS landing URL; raw `edgesync1:...` code is tucked inside `<details>`.
+ * Uses safe createElementNS SVG rendering (zero innerHTML).
  */
 export class PairingQrModal extends Modal {
   private readonly controller: PluginUIController;
@@ -64,7 +66,9 @@ export class PairingQrModal extends Modal {
     wrap.createEl("h3", { text: this.controller.t("qr.title") });
 
     const qrBox = wrap.createDiv({ cls: "edge-sync-qr-box" });
-    qrBox.innerHTML = this.session.qrSvg;
+    qrBox.appendChild(
+      renderQrSvgElement(this.session.landingUrl, 4, this.controller.t("qr.ariaLabel"))
+    );
 
     const countdownEl = wrap.createDiv({
       cls: "edge-sync-countdown edge-sync-tabular",
@@ -85,7 +89,7 @@ export class PairingQrModal extends Modal {
     });
 
     const copyLandingBtn = wrap.createEl("button", {
-      cls: "mod-cta",
+      cls: "mod-cta edge-sync-full-btn",
       text: this.controller.t("qr.copyLandingLink"),
     });
     copyLandingBtn.addEventListener("click", async () => {
@@ -152,7 +156,7 @@ export class PairingQrModal extends Modal {
 }
 
 /**
- * Manual login modal: Server URL + Username + Master Password.
+ * Manual login modal: Server URL + Username + Master Password (with embedded safe-SVG visibility toggle).
  * Verifies keyCheck before accepting login and shows real tabular-nums cooldown on HTTP 429 RATE_LIMITED.
  */
 export class ManualLoginModal extends Modal {
@@ -176,6 +180,7 @@ export class ManualLoginModal extends Modal {
     const urlField = form.createDiv({ cls: "edge-sync-field" });
     urlField.createEl("label", { text: this.controller.t("login.serverUrl") });
     const urlInput = urlField.createEl("input", {
+      cls: "edge-sync-input",
       type: "url",
       placeholder: "https://sync.example.workers.dev",
       value: this.controller.getSettings().serverUrl || "",
@@ -184,6 +189,7 @@ export class ManualLoginModal extends Modal {
     const userField = form.createDiv({ cls: "edge-sync-field" });
     userField.createEl("label", { text: this.controller.t("login.username") });
     const userInput = userField.createEl("input", {
+      cls: "edge-sync-input",
       type: "text",
       placeholder: "username",
       value: this.controller.getSettings().username || "",
@@ -191,16 +197,39 @@ export class ManualLoginModal extends Modal {
 
     const passField = form.createDiv({ cls: "edge-sync-field" });
     passField.createEl("label", { text: this.controller.t("login.password") });
-    const passInput = passField.createEl("input", {
+    const passWrap = passField.createDiv({ cls: "edge-sync-password-wrap" });
+    const passInput = passWrap.createEl("input", {
+      cls: "edge-sync-input edge-sync-password-input",
       type: "password",
       placeholder: this.controller.t("login.passwordPlaceholder"),
+    });
+
+    let passwordVisible = false;
+    const toggleBtn = passWrap.createEl("button", {
+      cls: "edge-sync-password-toggle",
+      type: "button",
+    });
+    const renderToggleIcon = () => {
+      toggleBtn.empty();
+      toggleBtn.appendChild(createEyeIconEl(passwordVisible, 16));
+      const label = passwordVisible
+        ? this.controller.t("login.hidePassword")
+        : this.controller.t("login.showPassword");
+      toggleBtn.setAttribute("aria-label", label);
+      toggleBtn.setAttribute("title", label);
+    };
+    renderToggleIcon();
+    toggleBtn.addEventListener("click", () => {
+      passwordVisible = !passwordVisible;
+      passInput.type = passwordVisible ? "text" : "password";
+      renderToggleIcon();
     });
 
     const errEl = form.createEl("p", { cls: "edge-sync-error-inline edge-sync-tabular" });
     errEl.style.display = "none";
 
     const submitBtn = form.createEl("button", {
-      cls: "mod-cta edge-sync-tabular",
+      cls: "mod-cta edge-sync-full-btn edge-sync-tabular",
       type: "submit",
       text: this.controller.t("login.submit"),
     });

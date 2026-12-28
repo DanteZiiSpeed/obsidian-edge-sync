@@ -16,11 +16,11 @@ export const SERVER_LOCALES = SUPPORTED_LOCALES;
 
 export const LANG_COOKIE_NAME = 'edge_sync_lang';
 
-export const LOCALE_LABELS: Record<ServerLocale, string> = {
-  'zh-CN': '简',
-  en: 'EN',
-  ja: '日',
-  ko: '한',
+export const LOCALE_NATIVE_LABELS: Record<ServerLocale, string> = {
+  'zh-CN': '简体中文',
+  en: 'English',
+  ja: '日本語',
+  ko: '한국어',
 };
 
 export interface ServerTranslations {
@@ -191,6 +191,15 @@ export interface ServerTranslations {
   idFailed: string;
   idResultLead: string;
   idCopyLink: string;
+  // Account menu & version check
+  langLabel: string;
+  versionLabel: string;
+  checkUpdateBtn: string;
+  checkingUpdate: string;
+  upToDate: string;
+  updateAvailable: string; // {v}
+  viewRelease: string;
+  checkUpdateFailed: string;
   // PWA Offline
   offlineTitle: string;
   offlineHeading: string;
@@ -354,6 +363,14 @@ const ZH_CN: ServerTranslations = {
   idFailed: '生成邀请链接失败',
   idResultLead: '邀请链接已生成，发送给朋友在浏览器中打开注册',
   idCopyLink: '复制邀请链接',
+  langLabel: '语言',
+  versionLabel: '版本',
+  checkUpdateBtn: '检查更新',
+  checkingUpdate: '检查中...',
+  upToDate: '已是最新',
+  updateAvailable: '发现新版本 v{v}',
+  viewRelease: '查看发布页',
+  checkUpdateFailed: '暂无法获取最新版本',
   offlineTitle: '离线 - Edge Sync',
   offlineHeading: '当前处于离线状态',
   offlineSub: '无法连接到 Edge Sync 服务端。请检查网络连接后重试。',
@@ -516,6 +533,14 @@ const EN: ServerTranslations = {
   idFailed: 'Failed to create invite.',
   idResultLead: 'Invite link created. Share it with your friend to register in their browser.',
   idCopyLink: 'Copy invite link',
+  langLabel: 'Language',
+  versionLabel: 'Version',
+  checkUpdateBtn: 'Check updates',
+  checkingUpdate: 'Checking...',
+  upToDate: 'Up to date',
+  updateAvailable: 'Update v{v} available',
+  viewRelease: 'View release',
+  checkUpdateFailed: 'Unable to check updates',
   offlineTitle: 'Offline - Edge Sync',
   offlineHeading: 'You are offline',
   offlineSub: 'Unable to reach the Edge Sync server. Check your connection and retry.',
@@ -678,6 +703,14 @@ const JA: ServerTranslations = {
   idFailed: '招待リンクの発行に失敗しました。',
   idResultLead: '招待リンクを発行しました。ブラウザで開いて登録するよう共有してください。',
   idCopyLink: '招待リンクをコピー',
+  langLabel: '言語',
+  versionLabel: 'バージョン',
+  checkUpdateBtn: '更新を確認',
+  checkingUpdate: '確認中...',
+  upToDate: '最新です',
+  updateAvailable: '新バージョン v{v}',
+  viewRelease: 'リリースを見る',
+  checkUpdateFailed: '更新を確認できません',
   offlineTitle: 'オフライン - Edge Sync',
   offlineHeading: 'オフラインです',
   offlineSub: 'Edge Sync サーバーに接続できません。ネットワークを確認して再試行してください。',
@@ -840,6 +873,14 @@ const KO: ServerTranslations = {
   idFailed: '초대 링크 생성에 실패했습니다.',
   idResultLead: '초대 링크가 생성되었습니다. 브라우저에서 열어 가입하도록 공유하세요.',
   idCopyLink: '초대 링크 복사',
+  langLabel: '언어',
+  versionLabel: '버전',
+  checkUpdateBtn: '업데이트 확인',
+  checkingUpdate: '확인 중...',
+  upToDate: '최신 버전',
+  updateAvailable: '새 버전 v{v}',
+  viewRelease: '릴리스 보기',
+  checkUpdateFailed: '업데이트를 확인할 수 없음',
   offlineTitle: '오프라인 - Edge Sync',
   offlineHeading: '오프라인 상태입니다',
   offlineSub: 'Edge Sync 서버에 연결할 수 없습니다. 네트워크를 확인한 뒤 다시 시도하세요.',

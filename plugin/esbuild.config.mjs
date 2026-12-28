@@ -51,6 +51,11 @@ function verifyZeroNodeDeps(bundlePath) {
       );
     }
   }
+  if (/\.innerHTML\b|\.outerHTML\b|\binsertAdjacentHTML\b/.test(code)) {
+    throw new Error(
+      `[edge-sync build] Forbidden HTML string injection (.innerHTML/.outerHTML/insertAdjacentHTML) detected in ${bundlePath}!`
+    );
+  }
 }
 
 const outFile = resolve(rootDir, "main.js");

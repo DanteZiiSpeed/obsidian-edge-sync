@@ -439,7 +439,7 @@ export function generateQrMatrix(text: string): QrMatrix {
   return { size, version: spec.version, modules: bestModules };
 }
 
-export function renderQrSvg(text: string, quietZone = 4): string {
+export function buildQrPathData(text: string, quietZone = 4): { total: number; pathData: string } {
   const { size, modules } = generateQrMatrix(text);
   const total = size + quietZone * 2;
   const paths: string[] = [];
@@ -458,11 +458,49 @@ export function renderQrSvg(text: string, quietZone = 4): string {
     }
   }
 
+  return { total, pathData: paths.join("") };
+}
+
+/**
+ * Creates a safe native SVG DOM element for the QR code using createElementNS (zero innerHTML).
+ */
+export function renderQrSvgElement(
+  text: string,
+  quietZone = 4,
+  ariaLabel = "QR Code",
+  doc: Document = document
+): SVGSVGElement {
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  const { total, pathData } = buildQrPathData(text, quietZone);
+
+  const svg = doc.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("xmlns", SVG_NS);
+  svg.setAttribute("viewBox", `0 0 ${total} ${total}`);
+  svg.setAttribute("shape-rendering", "crispEdges");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", ariaLabel);
+
+  const bg = doc.createElementNS(SVG_NS, "rect");
+  bg.setAttribute("width", String(total));
+  bg.setAttribute("height", String(total));
+  bg.setAttribute("fill", "#ffffff");
+  svg.appendChild(bg);
+
+  const path = doc.createElementNS(SVG_NS, "path");
+  path.setAttribute("d", pathData);
+  path.setAttribute("fill", "#111111");
+  svg.appendChild(path);
+
+  return svg;
+}
+
+export function renderQrSvg(text: string, quietZone = 4): string {
+  const { total, pathData } = buildQrPathData(text, quietZone);
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${total} ${total}" ` +
-    `shape-rendering="crispEdges" role="img" aria-label="配对二维码">` +
+    `shape-rendering="crispEdges" role="img" aria-label="QR Code">` +
     `<rect width="${total}" height="${total}" fill="#ffffff"/>` +
-    `<path d="${paths.join("")}" fill="#111111"/>` +
+    `<path d="${pathData}" fill="#111111"/>` +
     `</svg>`
   );
 }

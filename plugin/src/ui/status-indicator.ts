@@ -1,7 +1,7 @@
 import { Modal } from "obsidian";
 import type { SyncStatusState } from "../types";
 import type { PluginUIController } from "./controller";
-import { getLargePanelIconSvg, getStatusIconSvg } from "./icons";
+import { createStatusIconEl } from "./icons";
 
 function buildTooltip(status: SyncStatusState, controller: PluginUIController): string {
   switch (status.phase) {
@@ -181,9 +181,9 @@ export class StatusPanelModal extends Modal {
 
     const wrap = contentEl.createDiv({ cls: "edge-sync-panel-modal" });
 
-    // 1. Universal Icon
+    // 1. Universal Icon (safe DOM SVG, zero innerHTML)
     const iconEl = wrap.createDiv({ cls: "edge-sync-panel-icon" });
-    iconEl.innerHTML = getLargePanelIconSvg(status.phase);
+    iconEl.appendChild(createStatusIconEl(status.phase, 32));
 
     const copy = getPanelCopy(status, this.controller, () => this.close());
 
@@ -252,7 +252,8 @@ export class StatusIndicator {
   }
 
   private render(status: SyncStatusState): void {
-    this.element.innerHTML = getStatusIconSvg(status.phase);
+    this.element.empty();
+    this.element.appendChild(createStatusIconEl(status.phase, 16));
     const tip = buildTooltip(status, this.controller);
     this.element.setAttribute("aria-label", tip);
     this.element.setAttribute("title", tip);

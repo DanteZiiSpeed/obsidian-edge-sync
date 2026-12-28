@@ -17,6 +17,7 @@ import {
   type VaultChangesResponse,
   type VaultHistoryResponse,
   type VaultQuotaResponse,
+  type VersionInfoResponse,
 } from "@edge-sync/protocol";
 import { normalizeServerUrl } from "./format";
 
@@ -368,5 +369,9 @@ export class EdgeSyncApiClient {
 
   async getQuota(): Promise<VaultQuotaResponse> {
     return this.requestJson<VaultQuotaResponse>("GET", "/api/vault/quota");
+  }
+
+  async getVersionInfo(): Promise<VersionInfoResponse> {
+    return this.requestJson<VersionInfoResponse>("GET", "/api/version", undefined, false);
   }
 }

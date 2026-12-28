@@ -1,8 +1,10 @@
 import {
+  APP_VERSION,
   DEEP_LINK_ACTION,
   DEFAULT_MAX_FILE_BYTES,
   DEFAULT_USER_QUOTA_BYTES,
   ENVELOPE_VERSION,
+  GITHUB_REPO,
   HKDF_INFO_AUTH,
   HKDF_INFO_VAULT,
   KEY_CHECK_AAD,
@@ -10,6 +12,7 @@ import {
   PAIRING_PAYLOAD_PREFIX,
   PAIRING_TTL_SECONDS,
   PBKDF2_ITERATIONS,
+  PLUGIN_ID,
   PROTOCOL_VERSION,
   WRAP_VAULT_KEY_AAD,
   type AdminUserSummary,
@@ -19,11 +22,13 @@ import {
   fmtT,
   getTranslations,
   LANG_COOKIE_NAME,
-  LOCALE_LABELS,
+  LOCALE_NATIVE_LABELS,
   SERVER_LOCALES,
+  SERVER_TRANSLATIONS,
   type ServerLocale,
+  type ServerTranslations,
 } from './i18n';
-import { GITHUB_REPO, PLUGIN_ID } from './install-scripts';
+import { RELEASE_PAGE_URL } from './version';
 
 const ADMIN_VK_STORAGE_KEY = 'edge_sync_admin_vault_key_v1';
 
@@ -34,6 +39,10 @@ function escapeHtml(input: string): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+function safeJsonForScript(obj: unknown): string {
+  return JSON.stringify(obj).replace(/</g, '\\u003c');
 }
 
 function formatBytes(bytes: number): string {
@@ -47,6 +56,11 @@ function formatBytes(bytes: number): string {
     return `${(bytes / 1024).toFixed(1)} KB`;
   }
   return `${bytes} B`;
+}
+
+function i18nAttr(key: keyof ServerTranslations, vars?: Record<string, string | number>): string {
+  if (!vars) return `data-i18n="${key}"`;
+  return `data-i18n="${key}" data-i18n-vars="${escapeHtml(JSON.stringify(vars))}"`;
 }
 
 const BASE_STYLES = `
@@ -64,6 +78,7 @@ const BASE_STYLES = `
   --warn-bg: #fffbeb;
   --ok: #15803d;
   --ok-bg: #f0fdf4;
+  --dot: #2563eb;
   --radius: 10px;
   --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
@@ -83,6 +98,7 @@ const BASE_STYLES = `
     --warn-bg: #292011;
     --ok: #4ade80;
     --ok-bg: #112618;
+    --dot: #60a5fa;
   }
 }
 * { box-sizing: border-box; }
@@ -127,6 +143,7 @@ body {
   text-overflow: ellipsis;
 }
 .top-controls {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: flex-end;
@@ -134,29 +151,113 @@ body {
   flex-shrink: 0;
   flex-wrap: nowrap;
 }
-.lang-switch {
+select.lang-select {
+  height: 34px;
+  padding: 0 26px 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+  font-family: inherit;
+  cursor: pointer;
+  appearance: none;
+  background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+  background-position: calc(100% - 13px) 50%, calc(100% - 8px) 50%;
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat;
+}
+select.lang-select:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.account-wrap {
+  position: relative;
+}
+button.account-capsule {
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
   display: inline-flex;
   align-items: center;
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  background: var(--surface);
-  overflow: hidden;
-  height: 34px;
+  gap: 6px;
 }
-.lang-btn {
-  height: 100%;
-  padding: 0 8px;
-  border: none;
-  border-radius: 0;
-  background: transparent;
+.account-capsule .chevron {
+  font-size: 11px;
   color: var(--muted);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
 }
-.lang-btn.active {
-  background: var(--accent);
-  color: var(--accent-fg);
+.update-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--dot);
+  display: inline-block;
+  flex-shrink: 0;
+}
+.account-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  width: 248px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.14);
+  padding: 12px;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.menu-identity {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+.menu-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.menu-row select.lang-select {
+  width: auto;
+  min-width: 112px;
+  height: 30px;
+  font-size: 12.5px;
+}
+.menu-version {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 2px;
+}
+.menu-divider {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 2px 0;
+}
+button.menu-danger {
+  width: 100%;
+  justify-content: flex-start;
+  border: none;
+  background: transparent;
+  color: var(--danger);
+  padding: 0 6px;
+  height: 32px;
+  border-radius: 6px;
+}
+button.menu-danger:hover {
+  background: var(--danger-bg);
 }
 .card {
   background: var(--surface);
@@ -236,7 +337,7 @@ button.pill:hover, button.pill.active {
   border-color: var(--text);
   color: var(--text);
 }
-button.link-btn {
+button.link-btn, a.link-btn {
   height: auto;
   padding: 0;
   border: none;
@@ -245,6 +346,7 @@ button.link-btn {
   font-size: 12px;
   text-decoration: underline;
   text-underline-offset: 2px;
+  cursor: pointer;
 }
 button.link-btn.active { color: var(--text); font-weight: 600; }
 button:disabled { opacity: 0.5; cursor: not-allowed; }
@@ -386,12 +488,8 @@ dialog {
 dialog::backdrop {
   background: rgba(0, 0, 0, 0.45);
 }
-.dialog-handle {
-  display: none;
-}
-.dialog-body {
-  padding: 22px 24px;
-}
+.dialog-handle { display: none; }
+.dialog-body { padding: 22px 24px; }
 .hidden { display: none !important; }
 
 @media (max-width: 680px) {
@@ -406,12 +504,13 @@ dialog::backdrop {
   .stat-card { padding: 10px 10px; }
   .stat-label { font-size: 11px; }
   .stat-val { font-size: 15px; }
-  .lang-switch { height: 38px; }
-  .lang-btn { padding: 0 7px; font-size: 12px; }
+  select.lang-select { height: 38px; font-size: 14px; }
+  button.account-capsule { height: 38px; }
   input { font-size: 16px; }
   button, .btn { height: 38px; padding: 0 14px; font-size: 13px; }
   button.pill { height: 32px; }
-  button.link-btn { height: auto; padding: 0; }
+  button.link-btn, a.link-btn { height: auto; padding: 0; }
+  button.menu-danger { height: 36px; }
   /* Edge-to-edge divider list (zero nested double box -> 1px exact right baseline alignment) */
   .table-wrap { overflow-x: visible; }
   table.responsive-table,
@@ -509,11 +608,6 @@ dialog::backdrop {
 }
 `;
 
-/**
- * Browser-side Web Crypto E2EE helper + pure-JS ISO/IEC 18004 QR SVG renderer.
- * 100% byte-for-byte compatible with @edge-sync/protocol (including buildPairingLandingUrl).
- * Master password, masterKey, vaultKey, and recoveryKey NEVER leave the browser.
- */
 const CLIENT_CRYPTO_AND_QR_SCRIPT = `
 <script>
 (function() {
@@ -857,19 +951,82 @@ const CLIENT_CRYPTO_AND_QR_SCRIPT = `
 </script>
 `;
 
-const LANG_AND_SW_SCRIPT = `
+function renderInstantI18nAndSwScript(locale: ServerLocale, titleKey: keyof ServerTranslations): string {
+  return `
 <script>
 (function() {
-  document.querySelectorAll('[data-set-lang]').forEach(function(btn) {
-    btn.addEventListener('click', function() {
-      var lang = btn.getAttribute('data-set-lang');
-      if (!lang) return;
-      document.cookie = ${JSON.stringify(LANG_COOKIE_NAME)} + '=' + encodeURIComponent(lang) + '; Path=/; SameSite=Lax; Max-Age=31536000';
+  window.__EDGE_SYNC_I18N__ = ${safeJsonForScript(SERVER_TRANSLATIONS)};
+  window.__EDGE_SYNC_LOCALE__ = ${JSON.stringify(locale)};
+  window.__EDGE_SYNC_TITLE_KEY__ = ${JSON.stringify(titleKey)};
+
+  function fmt(str, vars) {
+    if (!vars) return str;
+    return String(str).replace(/\\{([a-zA-Z0-9_]+)\\}/g, function(_, k) {
+      return vars[k] !== undefined ? String(vars[k]) : '{' + k + '}';
+    });
+  }
+
+  window.__EDGE_SYNC_DICT__ = function() {
+    var all = window.__EDGE_SYNC_I18N__ || {};
+    return all[window.__EDGE_SYNC_LOCALE__] || all.en || {};
+  };
+
+  window.__EDGE_SYNC_T__ = function(key, vars) {
+    var dict = window.__EDGE_SYNC_DICT__();
+    var raw = dict[key] !== undefined ? dict[key] : key;
+    return fmt(raw, vars);
+  };
+
+  // 0ms zero-reload instant language switcher (persists cookie silently in background)
+  window.__EDGE_SYNC_SET_LOCALE__ = function(lang) {
+    var all = window.__EDGE_SYNC_I18N__ || {};
+    if (!all[lang]) return;
+    window.__EDGE_SYNC_LOCALE__ = lang;
+    var dict = all[lang];
+    document.documentElement.lang = dict.htmlLang || lang;
+    if (window.__EDGE_SYNC_TITLE_KEY__ && dict[window.__EDGE_SYNC_TITLE_KEY__]) {
+      document.title = dict[window.__EDGE_SYNC_TITLE_KEY__];
+    }
+    document.querySelectorAll('[data-i18n]').forEach(function(el) {
+      var key = el.getAttribute('data-i18n');
+      if (!key || dict[key] === undefined) return;
+      var varsAttr = el.getAttribute('data-i18n-vars');
+      var vars = null;
+      if (varsAttr) { try { vars = JSON.parse(varsAttr); } catch (_) {} }
+      el.textContent = fmt(dict[key], vars);
+    });
+    document.querySelectorAll('[data-i18n-label]').forEach(function(el) {
+      var key = el.getAttribute('data-i18n-label');
+      if (key && dict[key] !== undefined) el.setAttribute('data-label', dict[key]);
+    });
+    document.querySelectorAll('[data-i18n-placeholder]').forEach(function(el) {
+      var key = el.getAttribute('data-i18n-placeholder');
+      if (key && dict[key] !== undefined) el.setAttribute('placeholder', dict[key]);
+    });
+    document.querySelectorAll('[data-i18n-title]').forEach(function(el) {
+      var key = el.getAttribute('data-i18n-title');
+      if (key && dict[key] !== undefined) el.setAttribute('title', dict[key]);
+    });
+    document.querySelectorAll('[data-lang-select]').forEach(function(sel) {
+      if (sel.value !== lang) sel.value = lang;
+    });
+    document.cookie = ${JSON.stringify(LANG_COOKIE_NAME)} + '=' + encodeURIComponent(lang) + '; Path=/; SameSite=Lax; Max-Age=31536000';
+    try {
       var u = new URL(window.location.href);
-      u.searchParams.delete('lang');
-      window.location.href = u.pathname + u.search + u.hash;
+      if (u.searchParams.has('lang')) {
+        u.searchParams.delete('lang');
+        window.history.replaceState(null, '', u.pathname + u.search + u.hash);
+      }
+    } catch (_) {}
+    window.dispatchEvent(new CustomEvent('edge-sync-locale-change', { detail: { locale: lang } }));
+  };
+
+  document.querySelectorAll('[data-lang-select]').forEach(function(sel) {
+    sel.addEventListener('change', function() {
+      window.__EDGE_SYNC_SET_LOCALE__(sel.value);
     });
   });
+
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', function() {
       navigator.serviceWorker.register('/sw.js').catch(function() {});
@@ -878,34 +1035,34 @@ const LANG_AND_SW_SCRIPT = `
 })();
 </script>
 `;
-
-function renderLangSwitcher(locale: ServerLocale): string {
-  const buttons = SERVER_LOCALES.map((loc) => {
-    const active = loc === locale ? ' active' : '';
-    return `<button type="button" class="lang-btn${active}" data-set-lang="${loc}" aria-label="${loc}">${escapeHtml(LOCALE_LABELS[loc])}</button>`;
-  }).join('');
-  return `<div class="lang-switch" role="group" aria-label="Language">${buttons}</div>`;
 }
 
-function renderTopBar(params: {
-  title: string;
-  badge?: string;
-  locale: ServerLocale;
-  rightExtra?: string;
-}): string {
+function renderLangSelect(locale: ServerLocale, id?: string): string {
+  const options = SERVER_LOCALES.map((loc) => {
+    const selected = loc === locale ? ' selected' : '';
+    return `<option value="${loc}"${selected}>${escapeHtml(LOCALE_NATIVE_LABELS[loc])}</option>`;
+  }).join('');
+  return `<select${id ? ` id="${id}"` : ''} class="lang-select" data-lang-select aria-label="Language">${options}</select>`;
+}
+
+function renderPublicTopBar(title: string, locale: ServerLocale): string {
   return `<div class="top-bar">
     <div class="top-brand">
-      <h1>${escapeHtml(params.title)}</h1>
-      ${params.badge ? `<span class="badge">${escapeHtml(params.badge)}</span>` : ''}
+      <h1>${escapeHtml(title)}</h1>
     </div>
     <div class="top-controls">
-      ${renderLangSwitcher(params.locale)}
-      ${params.rightExtra ?? ''}
+      ${renderLangSelect(locale)}
     </div>
   </div>`;
 }
 
-function layout(title: string, body: string, locale: ServerLocale, wide = false): string {
+function layout(
+  title: string,
+  titleKey: keyof ServerTranslations,
+  body: string,
+  locale: ServerLocale,
+  wide = false,
+): string {
   const t = getTranslations(locale);
   return `<!doctype html>
 <html lang="${escapeHtml(t.htmlLang)}">
@@ -927,7 +1084,7 @@ function layout(title: string, body: string, locale: ServerLocale, wide = false)
   <main class="${wide ? 'wrap-wide' : 'wrap'}">
     ${body}
   </main>
-  ${LANG_AND_SW_SCRIPT}
+  ${renderInstantI18nAndSwScript(locale, titleKey)}
 </body>
 </html>`;
 }
@@ -936,55 +1093,48 @@ export function renderBootstrapPage(locale: ServerLocale = 'zh-CN'): string {
   const t = getTranslations(locale);
   const body = `
   <div class="stack">
-    ${renderTopBar({ title: t.appName, locale })}
+    ${renderPublicTopBar(t.appName, locale)}
     <section class="card stack" id="boot-card">
       <div>
-        <h2>${escapeHtml(t.bootHeading)}</h2>
-        <p class="sub">${escapeHtml(t.bootSub)}</p>
+        <h2 ${i18nAttr('bootHeading')}>${escapeHtml(t.bootHeading)}</h2>
+        <p class="sub" ${i18nAttr('bootSub')}>${escapeHtml(t.bootSub)}</p>
       </div>
       <div id="msg" class="msg"></div>
       <form id="bootstrap-form" class="stack">
         <label>
-          ${escapeHtml(t.bootUsernameLabel)}
+          <span ${i18nAttr('bootUsernameLabel')}>${escapeHtml(t.bootUsernameLabel)}</span>
           <input id="username" name="username" autocomplete="username" placeholder="admin" required minlength="2" maxlength="32" />
         </label>
         <label>
-          ${escapeHtml(t.bootPasswordLabel)}
+          <span ${i18nAttr('bootPasswordLabel')}>${escapeHtml(t.bootPasswordLabel)}</span>
           <input id="password" name="password" type="password" autocomplete="new-password" required minlength="8" />
         </label>
         <label>
-          ${escapeHtml(t.confirmPasswordLabel)}
+          <span ${i18nAttr('confirmPasswordLabel')}>${escapeHtml(t.confirmPasswordLabel)}</span>
           <input id="confirm" name="confirm" type="password" autocomplete="new-password" required minlength="8" />
         </label>
-        <button type="submit" id="submit-btn" class="primary">${escapeHtml(t.bootSubmit)}</button>
+        <button type="submit" id="submit-btn" class="primary" ${i18nAttr('bootSubmit')}>${escapeHtml(t.bootSubmit)}</button>
       </form>
     </section>
 
     <section class="card stack hidden" id="rk-card">
       <div>
-        <h2>${escapeHtml(t.bootDoneHeading)}</h2>
-        <p class="sub">${escapeHtml(t.bootDoneSub)}</p>
+        <h2 ${i18nAttr('bootDoneHeading')}>${escapeHtml(t.bootDoneHeading)}</h2>
+        <p class="sub" ${i18nAttr('bootDoneSub')}>${escapeHtml(t.bootDoneSub)}</p>
       </div>
       <div class="row-between">
-        <h2>${escapeHtml(t.recoveryKeyTitle)}</h2>
-        <button type="button" id="copy-rk">${escapeHtml(t.copyRecoveryKey)}</button>
+        <h2 ${i18nAttr('recoveryKeyTitle')}>${escapeHtml(t.recoveryKeyTitle)}</h2>
+        <button type="button" id="copy-rk" ${i18nAttr('copyRecoveryKey')}>${escapeHtml(t.copyRecoveryKey)}</button>
       </div>
       <div id="rk-text" class="recovery-box mono"></div>
-      <a class="btn primary" href="/admin">${escapeHtml(t.enterAdmin)}</a>
+      <a class="btn primary" href="/admin" ${i18nAttr('enterAdmin')}>${escapeHtml(t.enterAdmin)}</a>
     </section>
   </div>
   ${CLIENT_CRYPTO_AND_QR_SCRIPT}
   <script>
   (function() {
     const ADMIN_VK_KEY = ${JSON.stringify(ADMIN_VK_STORAGE_KEY)};
-    const T = ${JSON.stringify({
-      passwordMismatch: t.passwordMismatch,
-      derivingKey: t.derivingKey,
-      bootSubmit: t.bootSubmit,
-      bootFailed: t.bootFailed,
-      cryptoError: t.cryptoError,
-      copied: t.copied,
-    })};
+    const t = (k, v) => window.__EDGE_SYNC_T__(k, v);
     const form = document.getElementById('bootstrap-form');
     const msg = document.getElementById('msg');
     const btn = document.getElementById('submit-btn');
@@ -995,9 +1145,9 @@ export function renderBootstrapPage(locale: ServerLocale = 'zh-CN'): string {
       const username = document.getElementById('username').value.trim().toLowerCase();
       const password = document.getElementById('password').value;
       const confirm = document.getElementById('confirm').value;
-      if (password !== confirm) return showErr(T.passwordMismatch);
+      if (password !== confirm) return showErr(t('passwordMismatch'));
       btn.disabled = true;
-      btn.textContent = T.derivingKey;
+      btn.textContent = t('derivingKey');
       try {
         const salt = window.EdgeSyncCrypto.toB64Url(window.EdgeSyncCrypto.randomBytes(16));
         const derived = await window.EdgeSyncCrypto.deriveMasterKeys(username, password, salt);
@@ -1021,9 +1171,9 @@ export function renderBootstrapPage(locale: ServerLocale = 'zh-CN'): string {
         });
         const data = await res.json();
         if (!res.ok) {
-          showErr(data.error?.message || T.bootFailed);
+          showErr(data.error?.message || t('bootFailed'));
           btn.disabled = false;
-          btn.textContent = T.bootSubmit;
+          btn.textContent = t('bootSubmit');
           return;
         }
         try {
@@ -1034,17 +1184,17 @@ export function renderBootstrapPage(locale: ServerLocale = 'zh-CN'): string {
         document.getElementById('rk-card').classList.remove('hidden');
         document.getElementById('copy-rk').onclick = async () => {
           await navigator.clipboard.writeText(recovery.formatted);
-          document.getElementById('copy-rk').textContent = T.copied;
+          document.getElementById('copy-rk').textContent = t('copied');
         };
       } catch (_) {
-        showErr(T.cryptoError);
+        showErr(t('cryptoError'));
         btn.disabled = false;
-        btn.textContent = T.bootSubmit;
+        btn.textContent = t('bootSubmit');
       }
     });
   })();
   </script>`;
-  return layout(t.bootTitle, body, locale, false);
+  return layout(t.bootTitle, 'bootTitle', body, locale, false);
 }
 
 export function renderPortalPage(prefillUsername = '', locale: ServerLocale = 'zh-CN'): string {
@@ -1053,23 +1203,23 @@ export function renderPortalPage(prefillUsername = '', locale: ServerLocale = 'z
   const countdownInit = fmtT(t.pairCountdownPrefix, { s: PAIRING_TTL_SECONDS });
   const body = `
   <div class="stack">
-    ${renderTopBar({ title: t.appName, locale })}
+    ${renderPublicTopBar(t.appName, locale)}
     <section class="card stack">
       <div>
-        <p class="sub" style="margin:0">${escapeHtml(t.portalSub)}</p>
+        <p class="sub" style="margin:0" ${i18nAttr('portalSub')}>${escapeHtml(t.portalSub)}</p>
       </div>
       <div id="msg" class="msg"></div>
 
       <form id="login-form" class="stack">
         <label>
-          ${escapeHtml(t.usernameLabel)}
+          <span ${i18nAttr('usernameLabel')}>${escapeHtml(t.usernameLabel)}</span>
           <input id="login-username" value="${safePrefill}" autocomplete="username" placeholder="username" required />
         </label>
         <label>
-          ${escapeHtml(t.masterPasswordLabel)}
+          <span ${i18nAttr('masterPasswordLabel')}>${escapeHtml(t.masterPasswordLabel)}</span>
           <input id="login-password" type="password" autocomplete="current-password" required />
         </label>
-        <button type="submit" id="login-btn" class="primary num">${escapeHtml(t.loginBtn)}</button>
+        <button type="submit" id="login-btn" class="primary num" ${i18nAttr('loginBtn')}>${escapeHtml(t.loginBtn)}</button>
       </form>
 
       <div id="pair-result" class="stack hidden">
@@ -1077,18 +1227,18 @@ export function renderPortalPage(prefillUsername = '', locale: ServerLocale = 'z
           <strong id="pair-user"></strong>
           <span id="pair-usage" class="sub num"></span>
         </div>
-        <a id="pair-deeplink" class="btn primary" href="#">${escapeHtml(t.openObsidianPair)}</a>
+        <a id="pair-deeplink" class="btn primary" href="#" ${i18nAttr('openObsidianPair')}>${escapeHtml(t.openObsidianPair)}</a>
         <div id="pair-qr" class="qr-box"></div>
         <div class="row-between">
           <span id="pair-countdown" class="sub num">${escapeHtml(countdownInit)}</span>
-          <button type="button" id="copy-link">${escapeHtml(t.copyPairLink)}</button>
+          <button type="button" id="copy-link" ${i18nAttr('copyPairLink')}>${escapeHtml(t.copyPairLink)}</button>
         </div>
         <details class="fold">
-          <summary><span>${escapeHtml(t.copyRawCodeTitle)}</span></summary>
+          <summary><span ${i18nAttr('copyRawCodeTitle')}>${escapeHtml(t.copyRawCodeTitle)}</span></summary>
           <div class="fold-body">
             <div id="pair-payload" class="recovery-box mono"></div>
             <div class="row-end">
-              <button type="button" id="copy-raw">${escapeHtml(t.copyRawCodeBtn)}</button>
+              <button type="button" id="copy-raw" ${i18nAttr('copyRawCodeBtn')}>${escapeHtml(t.copyRawCodeBtn)}</button>
             </div>
           </div>
         </details>
@@ -1099,18 +1249,7 @@ export function renderPortalPage(prefillUsername = '', locale: ServerLocale = 'z
   <script>
   (function() {
     const ADMIN_VK_KEY = ${JSON.stringify(ADMIN_VK_STORAGE_KEY)};
-    const T = ${JSON.stringify({
-      loginBtn: t.loginBtn,
-      derivingKey: t.derivingKey,
-      loginFailed: t.loginFailed,
-      keyCheckFailed: t.keyCheckFailed,
-      pairCreateFailed: t.pairCreateFailed,
-      cryptoError: t.cryptoError,
-      copied: t.copied,
-      rateLimitedWait: t.rateLimitedWait,
-      pairCountdownPrefix: t.pairCountdownPrefix,
-      pairExpiredHint: t.pairExpiredHint,
-    })};
+    const t = (k, v) => window.__EDGE_SYNC_T__(k, v);
     const loginForm = document.getElementById('login-form');
     const pairResult = document.getElementById('pair-result');
     const msg = document.getElementById('msg');
@@ -1125,42 +1264,60 @@ export function renderPortalPage(prefillUsername = '', locale: ServerLocale = 'z
     }
 
     let lockTimer = null;
+    let lockLeft = 0;
     function startRateLimitCooldown(seconds) {
       if (lockTimer) clearInterval(lockTimer);
-      let left = Math.max(1, Math.ceil(seconds));
+      lockLeft = Math.max(1, Math.ceil(seconds));
       btn.disabled = true;
-      btn.textContent = T.rateLimitedWait.replace('{s}', String(left));
+      btn.textContent = t('rateLimitedWait', { s: lockLeft });
       lockTimer = setInterval(() => {
-        left -= 1;
-        if (left <= 0) {
+        lockLeft -= 1;
+        if (lockLeft <= 0) {
           clearInterval(lockTimer);
           lockTimer = null;
           btn.disabled = false;
-          btn.textContent = T.loginBtn;
+          btn.textContent = t('loginBtn');
         } else {
-          btn.textContent = T.rateLimitedWait.replace('{s}', String(left));
+          btn.textContent = t('rateLimitedWait', { s: lockLeft });
         }
       }, 1000);
     }
 
     let pairTimer = null;
+    let pairDeadline = 0;
+    function renderPairCountdown() {
+      if (!pairDeadline) return;
+      const cdEl = document.getElementById('pair-countdown');
+      const left = Math.max(0, Math.ceil((pairDeadline - Date.now()) / 1000));
+      if (left <= 0) {
+        cdEl.textContent = t('pairExpiredHint');
+        if (pairTimer) { clearInterval(pairTimer); pairTimer = null; }
+      } else {
+        cdEl.textContent = t('pairCountdownPrefix', { s: left });
+      }
+    }
+    window.addEventListener('edge-sync-locale-change', () => {
+      if (lockTimer && lockLeft > 0) btn.textContent = t('rateLimitedWait', { s: lockLeft });
+      renderPairCountdown();
+    });
+
     loginForm.addEventListener('submit', async (e) => {
       e.preventDefault();
       clearMsg();
       btn.disabled = true;
-      btn.textContent = T.derivingKey;
+      btn.textContent = t('derivingKey');
       try {
         const username = document.getElementById('login-username').value.trim().toLowerCase();
         const password = document.getElementById('login-password').value;
         const saltRes = await fetch('/api/auth/salt?username=' + encodeURIComponent(username));
         const saltData = await saltRes.json();
         if (!saltRes.ok) {
-          showErr(saltData.error?.message || T.loginFailed);
+          showErr(saltData.error?.message || t('loginFailed'));
           if (saltRes.status === 429 && saltData.error?.retryAfterSeconds) {
             startRateLimitCooldown(saltData.error.retryAfterSeconds);
           } else {
             btn.disabled = false;
-            btn.textContent = T.loginBtn;
+            btn.textContent = t('loginBtn');
           }
           return;
         }
@@ -1173,12 +1330,12 @@ export function renderPortalPage(prefillUsername = '', locale: ServerLocale = 'z
         });
         const loginData = await loginRes.json();
         if (!loginRes.ok) {
-          showErr(loginData.error?.message || T.loginFailed);
+          showErr(loginData.error?.message || t('loginFailed'));
           if (loginRes.status === 429 && loginData.error?.retryAfterSeconds) {
             startRateLimitCooldown(loginData.error.retryAfterSeconds);
           } else {
             btn.disabled = false;
-            btn.textContent = T.loginBtn;
+            btn.textContent = t('loginBtn');
           }
           return;
         }
@@ -1186,9 +1343,9 @@ export function renderPortalPage(prefillUsername = '', locale: ServerLocale = 'z
         if (loginData.keyCheck) {
           const okKey = await window.EdgeSyncCrypto.verifyKeyCheck(derived.vaultKeyBytes, loginData.keyCheck);
           if (!okKey) {
-            showErr(T.keyCheckFailed);
+            showErr(t('keyCheckFailed'));
             btn.disabled = false;
-            btn.textContent = T.loginBtn;
+            btn.textContent = t('loginBtn');
             return;
           }
         }
@@ -1211,9 +1368,9 @@ export function renderPortalPage(prefillUsername = '', locale: ServerLocale = 'z
         });
         const pairData = await pairRes.json();
         if (!pairRes.ok) {
-          showErr(pairData.error?.message || T.pairCreateFailed);
+          showErr(pairData.error?.message || t('pairCreateFailed'));
           btn.disabled = false;
-          btn.textContent = T.loginBtn;
+          btn.textContent = t('loginBtn');
           return;
         }
 
@@ -1243,33 +1400,25 @@ export function renderPortalPage(prefillUsername = '', locale: ServerLocale = 'z
 
         document.getElementById('copy-link').onclick = async () => {
           await navigator.clipboard.writeText(landingUrl);
-          document.getElementById('copy-link').textContent = T.copied;
+          document.getElementById('copy-link').textContent = t('copied');
         };
         document.getElementById('copy-raw').onclick = async () => {
           await navigator.clipboard.writeText(encoded);
-          document.getElementById('copy-raw').textContent = T.copied;
+          document.getElementById('copy-raw').textContent = t('copied');
         };
         if (pairTimer) clearInterval(pairTimer);
-        const deadline = pairData.expiresAt;
-        const cdEl = document.getElementById('pair-countdown');
-        pairTimer = setInterval(() => {
-          const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
-          if (left <= 0) {
-            cdEl.textContent = T.pairExpiredHint;
-            clearInterval(pairTimer);
-          } else {
-            cdEl.textContent = T.pairCountdownPrefix.replace('{s}', String(left));
-          }
-        }, 1000);
+        pairDeadline = pairData.expiresAt;
+        renderPairCountdown();
+        pairTimer = setInterval(renderPairCountdown, 1000);
       } catch (_) {
-        showErr(T.cryptoError);
+        showErr(t('cryptoError'));
         btn.disabled = false;
-        btn.textContent = T.loginBtn;
+        btn.textContent = t('loginBtn');
       }
     });
   })();
   </script>`;
-  return layout(t.portalTitle, body, locale, false);
+  return layout(t.portalTitle, 'portalTitle', body, locale, false);
 }
 
 export function renderPairingLandingPage(params: {
@@ -1285,19 +1434,21 @@ export function renderPairingLandingPage(params: {
   const t = getTranslations(locale);
 
   if (!params.valid) {
-    const reason = params.expired ? t.landingExpiredSub : t.landingInvalidSub;
+    const reasonKey: keyof ServerTranslations = params.expired
+      ? 'landingExpiredSub'
+      : 'landingInvalidSub';
     const body = `
     <div class="stack">
-      ${renderTopBar({ title: t.appName, locale })}
+      ${renderPublicTopBar(t.appName, locale)}
       <section class="card stack">
         <div>
-          <h2>${escapeHtml(t.landingInvalidHeading)}</h2>
-          <p class="sub">${escapeHtml(reason)}</p>
+          <h2 ${i18nAttr('landingInvalidHeading')}>${escapeHtml(t.landingInvalidHeading)}</h2>
+          <p class="sub" ${i18nAttr(reasonKey)}>${escapeHtml(t[reasonKey])}</p>
         </div>
-        <a class="btn" href="/">${escapeHtml(t.backHome)}</a>
+        <a class="btn" href="/" ${i18nAttr('backHome')}>${escapeHtml(t.backHome)}</a>
       </section>
     </div>`;
-    return layout(t.landingTitle, body, locale, false);
+    return layout(t.landingTitle, 'landingTitle', body, locale, false);
   }
 
   const macLinuxCmd = `curl -fsSL ${params.origin}/install.sh | sh`;
@@ -1311,72 +1462,69 @@ export function renderPairingLandingPage(params: {
 
   const body = `
   <div class="stack">
-    ${renderTopBar({ title: t.appName, locale })}
+    ${renderPublicTopBar(t.appName, locale)}
     <section class="card stack">
       <div>
-        <h2>${escapeHtml(t.landingHeading)}</h2>
-        <p class="sub">${escapeHtml(t.landingSub)}</p>
+        <h2 ${i18nAttr('landingHeading')}>${escapeHtml(t.landingHeading)}</h2>
+        <p class="sub" ${i18nAttr('landingSub')}>${escapeHtml(t.landingSub)}</p>
       </div>
       <div id="land-msg" class="msg"></div>
 
       <div id="land-main" class="stack">
-        <a id="land-open-btn" class="btn primary" href="#">${escapeHtml(t.openObsidianPair)}</a>
+        <a id="land-open-btn" class="btn primary" href="#" ${i18nAttr('openObsidianPair')}>${escapeHtml(t.openObsidianPair)}</a>
         <div class="row-between">
           <span id="land-countdown" class="sub num">${escapeHtml(countdownInit)}</span>
-          <button type="button" id="land-copy-link">${escapeHtml(t.copyPairLink)}</button>
+          <button type="button" id="land-copy-link" ${i18nAttr('copyPairLink')}>${escapeHtml(t.copyPairLink)}</button>
         </div>
 
         <details class="fold">
-          <summary><span>${escapeHtml(t.copyRawCodeTitle)}</span></summary>
+          <summary><span ${i18nAttr('copyRawCodeTitle')}>${escapeHtml(t.copyRawCodeTitle)}</span></summary>
           <div class="fold-body">
             <div id="land-raw" class="code-box mono"></div>
             <div class="row-end">
-              <button type="button" id="land-copy-raw">${escapeHtml(t.copyRawCodeBtn)}</button>
+              <button type="button" id="land-copy-raw" ${i18nAttr('copyRawCodeBtn')}>${escapeHtml(t.copyRawCodeBtn)}</button>
             </div>
           </div>
         </details>
 
         <details class="fold" id="first-time-install">
-          <summary><span>${escapeHtml(t.landingFirstTimeTitle)}</span></summary>
+          <summary><span ${i18nAttr('landingFirstTimeTitle')}>${escapeHtml(t.landingFirstTimeTitle)}</span></summary>
           <div class="fold-body">
-            <!-- macOS / Linux -->
             <div id="guide-unix" class="stack hidden" style="gap:10px">
-              <p class="sub" style="margin:0">${escapeHtml(t.landingMacLinuxStep1)}</p>
+              <p class="sub" style="margin:0" ${i18nAttr('landingMacLinuxStep1')}>${escapeHtml(t.landingMacLinuxStep1)}</p>
               <div class="code-box mono">${escapeHtml(macLinuxCmd)}</div>
               <div class="row-end">
-                <button type="button" data-copy-text="${escapeHtml(macLinuxCmd)}">${escapeHtml(t.landingCopyCmd)}</button>
+                <button type="button" data-copy-text="${escapeHtml(macLinuxCmd)}" ${i18nAttr('landingCopyCmd')}>${escapeHtml(t.landingCopyCmd)}</button>
               </div>
-              <p class="sub" style="margin:0">${escapeHtml(t.landingStep2Return)}</p>
+              <p class="sub" style="margin:0" ${i18nAttr('landingStep2Return')}>${escapeHtml(t.landingStep2Return)}</p>
             </div>
 
-            <!-- Windows -->
             <div id="guide-win" class="stack hidden" style="gap:10px">
-              <p class="sub" style="margin:0">${escapeHtml(t.landingWindowsStep1)}</p>
+              <p class="sub" style="margin:0" ${i18nAttr('landingWindowsStep1')}>${escapeHtml(t.landingWindowsStep1)}</p>
               <div class="code-box mono">${escapeHtml(windowsCmd)}</div>
               <div class="row-end">
-                <button type="button" data-copy-text="${escapeHtml(windowsCmd)}">${escapeHtml(t.landingCopyCmd)}</button>
+                <button type="button" data-copy-text="${escapeHtml(windowsCmd)}" ${i18nAttr('landingCopyCmd')}>${escapeHtml(t.landingCopyCmd)}</button>
               </div>
-              <p class="sub" style="margin:0">${escapeHtml(t.landingStep2Return)}</p>
+              <p class="sub" style="margin:0" ${i18nAttr('landingStep2Return')}>${escapeHtml(t.landingStep2Return)}</p>
             </div>
 
-            <!-- iOS / Android -->
             <div id="guide-mobile" class="stack hidden" style="gap:10px">
               ${
                 params.officialMarket
-                  ? `<p class="sub" style="margin:0">${escapeHtml(t.landingMobileOfficialStep1)}</p>
-                     <a class="btn" href="${escapeHtml(officialPluginLink)}">${escapeHtml(t.landingMobileOfficialBtn)}</a>`
-                  : `<p class="sub" style="margin:0">${escapeHtml(t.landingMobileBratStep1)}</p>
+                  ? `<p class="sub" style="margin:0" ${i18nAttr('landingMobileOfficialStep1')}>${escapeHtml(t.landingMobileOfficialStep1)}</p>
+                     <a class="btn" href="${escapeHtml(officialPluginLink)}" ${i18nAttr('landingMobileOfficialBtn')}>${escapeHtml(t.landingMobileOfficialBtn)}</a>`
+                  : `<p class="sub" style="margin:0" ${i18nAttr('landingMobileBratStep1')}>${escapeHtml(t.landingMobileBratStep1)}</p>
                      <div class="code-box mono">${escapeHtml(GITHUB_REPO)}</div>
                      <div class="row-between">
-                       <a class="btn" href="${escapeHtml(bratPluginLink)}">${escapeHtml(t.landingMobileBratOpenBtn)}</a>
-                       <button type="button" data-copy-text="${escapeHtml(GITHUB_REPO)}">${escapeHtml(t.landingMobileBratCopyRepo)}</button>
+                       <a class="btn" href="${escapeHtml(bratPluginLink)}" ${i18nAttr('landingMobileBratOpenBtn')}>${escapeHtml(t.landingMobileBratOpenBtn)}</a>
+                       <button type="button" data-copy-text="${escapeHtml(GITHUB_REPO)}" ${i18nAttr('landingMobileBratCopyRepo')}>${escapeHtml(t.landingMobileBratCopyRepo)}</button>
                      </div>`
               }
-              <p class="sub" style="margin:0">${escapeHtml(t.landingStep2Return)}</p>
+              <p class="sub" style="margin:0" ${i18nAttr('landingStep2Return')}>${escapeHtml(t.landingStep2Return)}</p>
             </div>
 
             <div class="row" style="gap:10px;padding-top:4px">
-              <span class="sub" style="margin:0;font-size:12px">${escapeHtml(t.landingSwitchPlatform)}:</span>
+              <span class="sub" style="margin:0;font-size:12px" ${i18nAttr('landingSwitchPlatform')}>${escapeHtml(t.landingSwitchPlatform)}</span>
               <button type="button" class="link-btn" data-switch-os="unix">macOS / Linux</button>
               <button type="button" class="link-btn" data-switch-os="win">Windows</button>
               <button type="button" class="link-btn" data-switch-os="mobile">iOS / Android</button>
@@ -1391,12 +1539,7 @@ export function renderPairingLandingPage(params: {
   (function() {
     const CODE = ${JSON.stringify(params.code)};
     const EXPIRES_AT = ${Number(params.expiresAt ?? Date.now() + PAIRING_TTL_SECONDS * 1000)};
-    const T = ${JSON.stringify({
-      landingMissingKey: t.landingMissingKey,
-      copied: t.copied,
-      pairCountdownPrefix: t.pairCountdownPrefix,
-      pairExpiredHint: t.pairExpiredHint,
-    })};
+    const t = (k, v) => window.__EDGE_SYNC_T__(k, v);
 
     const msgEl = document.getElementById('land-msg');
     const openBtn = document.getElementById('land-open-btn');
@@ -1404,13 +1547,11 @@ export function renderPairingLandingPage(params: {
     const cdEl = document.getElementById('land-countdown');
     const installDetails = document.getElementById('first-time-install');
 
-    // Parse #k= (vaultKey) and #u= (username) strictly from client-side URL hash fragment
     const hashStr = window.location.hash.startsWith('#') ? window.location.hash.slice(1) : window.location.hash;
     const hashParams = new URLSearchParams(hashStr);
     const vaultKey = (hashParams.get('k') || '').trim();
     const username = (hashParams.get('u') || '').trim();
 
-    // Platform detection & manual switcher (shows only 1 matching platform at a time)
     function detectPlatform() {
       const ua = navigator.userAgent || '';
       if (/iPhone|iPad|iPod|Android/i.test(ua)) return 'mobile';
@@ -1434,14 +1575,17 @@ export function renderPairingLandingPage(params: {
     document.querySelectorAll('[data-copy-text]').forEach((b) => {
       b.addEventListener('click', async () => {
         await navigator.clipboard.writeText(b.getAttribute('data-copy-text') || '');
-        b.textContent = T.copied;
+        b.textContent = t('copied');
       });
     });
 
     if (!vaultKey) {
-      msgEl.textContent = T.landingMissingKey;
+      msgEl.textContent = t('landingMissingKey');
       msgEl.className = 'msg show err';
       openBtn.classList.add('hidden');
+      window.addEventListener('edge-sync-locale-change', () => {
+        msgEl.textContent = t('landingMissingKey');
+      });
       return;
     }
 
@@ -1458,24 +1602,27 @@ export function renderPairingLandingPage(params: {
 
     document.getElementById('land-copy-link').onclick = async () => {
       await navigator.clipboard.writeText(window.location.href);
-      document.getElementById('land-copy-link').textContent = T.copied;
+      document.getElementById('land-copy-link').textContent = t('copied');
     };
     document.getElementById('land-copy-raw').onclick = async () => {
       await navigator.clipboard.writeText(encoded);
-      document.getElementById('land-copy-raw').textContent = T.copied;
+      document.getElementById('land-copy-raw').textContent = t('copied');
     };
 
-    const cdTimer = setInterval(() => {
+    let cdTimer = null;
+    function renderCountdown() {
       const left = Math.max(0, Math.ceil((EXPIRES_AT - Date.now()) / 1000));
       if (left <= 0) {
-        cdEl.textContent = T.pairExpiredHint;
-        clearInterval(cdTimer);
+        cdEl.textContent = t('pairExpiredHint');
+        if (cdTimer) { clearInterval(cdTimer); cdTimer = null; }
       } else {
-        cdEl.textContent = T.pairCountdownPrefix.replace('{s}', String(left));
+        cdEl.textContent = t('pairCountdownPrefix', { s: left });
       }
-    }, 1000);
+    }
+    renderCountdown();
+    cdTimer = setInterval(renderCountdown, 1000);
+    window.addEventListener('edge-sync-locale-change', renderCountdown);
 
-    // Attempt auto-launch Obsidian immediately; gently expand install guide ONLY if still visible after 2s
     try {
       window.location.href = deepLink;
     } catch (_) {}
@@ -1486,7 +1633,7 @@ export function renderPairingLandingPage(params: {
     }, 2000);
   })();
   </script>`;
-  return layout(t.landingTitle, body, locale, false);
+  return layout(t.landingTitle, 'landingTitle', body, locale, false);
 }
 
 export function renderInvitePage(params: {
@@ -1504,78 +1651,80 @@ export function renderInvitePage(params: {
   if (!params.valid) {
     const body = `
     <div class="stack">
-      ${renderTopBar({ title: t.appName, locale })}
+      ${renderPublicTopBar(t.appName, locale)}
       <section class="card stack">
         <div>
-          <h2>${escapeHtml(t.inviteUnavailableHeading)}</h2>
+          <h2 ${i18nAttr('inviteUnavailableHeading')}>${escapeHtml(t.inviteUnavailableHeading)}</h2>
           <p class="sub">${escapeHtml(params.reason ?? t.inviteUnavailableDefault)}</p>
         </div>
-        <a class="btn" href="/">${escapeHtml(t.backHome)}</a>
+        <a class="btn" href="/" ${i18nAttr('backHome')}>${escapeHtml(t.backHome)}</a>
       </section>
     </div>`;
-    return layout(t.inviteUnavailableTitle, body, locale, false);
+    return layout(t.inviteUnavailableTitle, 'inviteUnavailableTitle', body, locale, false);
   }
 
   const quotaStr = formatBytes(params.quotaBytes ?? DEFAULT_USER_QUOTA_BYTES);
   const maxFileStr = formatBytes(params.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES);
   const isReset = Boolean(params.targetUsername);
-  const submitBtnText = isReset ? t.inviteResetBtn : t.inviteCreateBtn;
-  const subText = fmtT(t.inviteSubQuota, { quota: quotaStr, maxFile: maxFileStr });
+  const headingKey: keyof ServerTranslations = isReset ? 'inviteResetHeading' : 'inviteJoinHeading';
+  const btnKey: keyof ServerTranslations = isReset ? 'inviteResetBtn' : 'inviteCreateBtn';
+  const subVars = { quota: quotaStr, maxFile: maxFileStr };
+  const subText = fmtT(t.inviteSubQuota, subVars);
   const countdownInit = fmtT(t.pairCountdownPrefix, { s: PAIRING_TTL_SECONDS });
 
   const body = `
   <div class="stack">
-    ${renderTopBar({ title: t.appName, locale })}
+    ${renderPublicTopBar(t.appName, locale)}
     <section class="card stack" id="reg-card">
       <div>
-        <h2>${escapeHtml(isReset ? t.inviteResetHeading : t.inviteJoinHeading)}</h2>
-        <p class="sub num">${escapeHtml(subText)}</p>
+        <h2 ${i18nAttr(headingKey)}>${escapeHtml(t[headingKey])}</h2>
+        <p class="sub num" ${i18nAttr('inviteSubQuota', subVars)}>${escapeHtml(subText)}</p>
       </div>
       <div id="msg" class="msg"></div>
       <form id="reg-form" class="stack">
         <label>
-          ${escapeHtml(t.usernameLabel)}
+          <span ${i18nAttr('usernameLabel')}>${escapeHtml(t.usernameLabel)}</span>
           <input id="username" value="${escapeHtml(params.targetUsername ?? '')}" ${isReset ? 'readonly' : ''} required minlength="2" maxlength="32" placeholder="lowercase-name" />
         </label>
         <label>
-          ${escapeHtml(t.invitePasswordLabel)}
+          <span ${i18nAttr('invitePasswordLabel')}>${escapeHtml(t.invitePasswordLabel)}</span>
           <input id="password" type="password" autocomplete="new-password" required minlength="8" />
         </label>
         <label>
-          ${escapeHtml(t.confirmPasswordLabel)}
+          <span ${i18nAttr('confirmPasswordLabel')}>${escapeHtml(t.confirmPasswordLabel)}</span>
           <input id="confirm" type="password" autocomplete="new-password" required minlength="8" />
         </label>
-        <button type="submit" id="reg-btn" class="primary">${escapeHtml(submitBtnText)}</button>
+        <button type="submit" id="reg-btn" class="primary" ${i18nAttr(btnKey)}>${escapeHtml(t[btnKey])}</button>
       </form>
     </section>
 
     <section class="card stack hidden" id="done-card">
       <div>
-        <h2>${escapeHtml(t.inviteReadyHeading)}</h2>
-        <p class="sub">${escapeHtml(t.inviteReadySub)}</p>
+        <h2 ${i18nAttr('inviteReadyHeading')}>${escapeHtml(t.inviteReadyHeading)}</h2>
+        <p class="sub" ${i18nAttr('inviteReadySub')}>${escapeHtml(t.inviteReadySub)}</p>
       </div>
-      <a id="deeplink" class="btn primary" href="#">${escapeHtml(t.openObsidianPair)}</a>
+      <a id="deeplink" class="btn primary" href="#" ${i18nAttr('openObsidianPair')}>${escapeHtml(t.openObsidianPair)}</a>
       <div id="qr-box" class="qr-box"></div>
       <div class="row-between">
         <span id="ttl-label" class="sub num">${escapeHtml(countdownInit)}</span>
-        <button type="button" id="copy-link">${escapeHtml(t.copyPairLink)}</button>
+        <button type="button" id="copy-link" ${i18nAttr('copyPairLink')}>${escapeHtml(t.copyPairLink)}</button>
       </div>
       <details class="fold">
-        <summary><span>${escapeHtml(t.copyRawCodeTitle)}</span></summary>
+        <summary><span ${i18nAttr('copyRawCodeTitle')}>${escapeHtml(t.copyRawCodeTitle)}</span></summary>
         <div class="fold-body">
           <div id="pair-text" class="recovery-box mono"></div>
           <div class="row-end">
-            <button type="button" id="copy-pair">${escapeHtml(t.copyRawCodeBtn)}</button>
+            <button type="button" id="copy-pair" ${i18nAttr('copyRawCodeBtn')}>${escapeHtml(t.copyRawCodeBtn)}</button>
           </div>
         </div>
       </details>
       <hr style="border:none;border-top:1px solid var(--border);margin:4px 0" />
       <div class="stack" style="gap:8px">
         <div class="row-between">
-          <h2>${escapeHtml(t.recoveryKeyTitle)}</h2>
-          <button type="button" id="copy-rk">${escapeHtml(t.copyRecoveryKey)}</button>
+          <h2 ${i18nAttr('recoveryKeyTitle')}>${escapeHtml(t.recoveryKeyTitle)}</h2>
+          <button type="button" id="copy-rk" ${i18nAttr('copyRecoveryKey')}>${escapeHtml(t.copyRecoveryKey)}</button>
         </div>
-        <p class="sub" style="margin:0">${escapeHtml(t.recoveryKeyWarn)}</p>
+        <p class="sub" style="margin:0" ${i18nAttr('recoveryKeyWarn')}>${escapeHtml(t.recoveryKeyWarn)}</p>
         <div id="rk-text" class="recovery-box mono"></div>
       </div>
     </section>
@@ -1584,21 +1733,27 @@ export function renderInvitePage(params: {
   <script>
   (function() {
     const INVITE_CODE = ${JSON.stringify(params.code)};
-    const DEFAULT_BTN_TEXT = ${JSON.stringify(submitBtnText)};
-    const T = ${JSON.stringify({
-      passwordMismatch: t.passwordMismatch,
-      derivingKey: t.derivingKey,
-      inviteRegisterFailed: t.inviteRegisterFailed,
-      pairCreateFailed: t.pairCreateFailed,
-      cryptoError: t.cryptoError,
-      copied: t.copied,
-      pairCountdownPrefix: t.pairCountdownPrefix,
-      pairExpiredHint: t.pairExpiredHint,
-    })};
+    const DEFAULT_BTN_KEY = ${JSON.stringify(btnKey)};
+    const t = (k, v) => window.__EDGE_SYNC_T__(k, v);
     const form = document.getElementById('reg-form');
     const msg = document.getElementById('msg');
     const btn = document.getElementById('reg-btn');
     function showErr(txt) { msg.textContent = txt; msg.className = 'msg show err'; }
+
+    let deadline = 0;
+    let timer = null;
+    function renderTtl() {
+      if (!deadline) return;
+      const ttlEl = document.getElementById('ttl-label');
+      const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      if (left <= 0) {
+        ttlEl.textContent = t('pairExpiredHint');
+        if (timer) { clearInterval(timer); timer = null; }
+      } else {
+        ttlEl.textContent = t('pairCountdownPrefix', { s: left });
+      }
+    }
+    window.addEventListener('edge-sync-locale-change', renderTtl);
 
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -1606,9 +1761,9 @@ export function renderInvitePage(params: {
       const username = document.getElementById('username').value.trim().toLowerCase();
       const password = document.getElementById('password').value;
       const confirm = document.getElementById('confirm').value;
-      if (password !== confirm) return showErr(T.passwordMismatch);
+      if (password !== confirm) return showErr(t('passwordMismatch'));
       btn.disabled = true;
-      btn.textContent = T.derivingKey;
+      btn.textContent = t('derivingKey');
       try {
         const salt = window.EdgeSyncCrypto.toB64Url(window.EdgeSyncCrypto.randomBytes(16));
         const derived = await window.EdgeSyncCrypto.deriveMasterKeys(username, password, salt);
@@ -1633,9 +1788,9 @@ export function renderInvitePage(params: {
         });
         const regData = await res.json();
         if (!res.ok) {
-          showErr(regData.error?.message || T.inviteRegisterFailed);
+          showErr(regData.error?.message || t('inviteRegisterFailed'));
           btn.disabled = false;
-          btn.textContent = DEFAULT_BTN_TEXT;
+          btn.textContent = t(DEFAULT_BTN_KEY);
           return;
         }
 
@@ -1646,9 +1801,9 @@ export function renderInvitePage(params: {
         });
         const pairData = await pairRes.json();
         if (!pairRes.ok) {
-          showErr(pairData.error?.message || T.pairCreateFailed);
+          showErr(pairData.error?.message || t('pairCreateFailed'));
           btn.disabled = false;
-          btn.textContent = DEFAULT_BTN_TEXT;
+          btn.textContent = t(DEFAULT_BTN_KEY);
           return;
         }
 
@@ -1676,36 +1831,28 @@ export function renderInvitePage(params: {
 
         document.getElementById('copy-link').onclick = async () => {
           await navigator.clipboard.writeText(landingUrl);
-          document.getElementById('copy-link').textContent = T.copied;
+          document.getElementById('copy-link').textContent = t('copied');
         };
         document.getElementById('copy-pair').onclick = async () => {
           await navigator.clipboard.writeText(encoded);
-          document.getElementById('copy-pair').textContent = T.copied;
+          document.getElementById('copy-pair').textContent = t('copied');
         };
         document.getElementById('copy-rk').onclick = async () => {
           await navigator.clipboard.writeText(recovery.formatted);
-          document.getElementById('copy-rk').textContent = T.copied;
+          document.getElementById('copy-rk').textContent = t('copied');
         };
-        const deadline = pairData.expiresAt || (Date.now() + ${PAIRING_TTL_SECONDS * 1000});
-        const ttlEl = document.getElementById('ttl-label');
-        const timer = setInterval(() => {
-          const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
-          if (left <= 0) {
-            ttlEl.textContent = T.pairExpiredHint;
-            clearInterval(timer);
-          } else {
-            ttlEl.textContent = T.pairCountdownPrefix.replace('{s}', String(left));
-          }
-        }, 1000);
+        deadline = pairData.expiresAt || (Date.now() + ${PAIRING_TTL_SECONDS * 1000});
+        renderTtl();
+        timer = setInterval(renderTtl, 1000);
       } catch (_) {
-        showErr(T.cryptoError);
+        showErr(t('cryptoError'));
         btn.disabled = false;
-        btn.textContent = DEFAULT_BTN_TEXT;
+        btn.textContent = t(DEFAULT_BTN_KEY);
       }
     });
   })();
   </script>`;
-  return layout(`${isReset ? t.inviteResetHeading : t.inviteJoinHeading} - ${t.appName}`, body, locale, false);
+  return layout(t[headingKey], headingKey, body, locale, false);
 }
 
 export function renderAdminPage(params: {
@@ -1726,7 +1873,6 @@ export function renderAdminPage(params: {
     (inv) => inv.revoked || inv.expiresAt <= now || inv.usedCount >= inv.maxUses,
   );
 
-  // Always pin currently logged-in admin as the very first row
   const sortedUsers = [...params.users].sort((a, b) => {
     const aSelf = a.username === params.adminUsername ? 0 : 1;
     const bSelf = b.username === params.adminUsername ? 0 : 1;
@@ -1736,7 +1882,7 @@ export function renderAdminPage(params: {
 
   const userRows =
     sortedUsers.length === 0
-      ? `<tr class="empty-row"><td colspan="6" class="sub">${escapeHtml(t.usersEmpty)}</td></tr>`
+      ? `<tr class="empty-row"><td colspan="6" class="sub" ${i18nAttr('usersEmpty')}>${escapeHtml(t.usersEmpty)}</td></tr>`
       : sortedUsers
           .map((u) => {
             const isSelf = u.username === params.adminUsername;
@@ -1745,29 +1891,31 @@ export function renderAdminPage(params: {
             const selfEntryUrl = `${params.origin}/?u=${encodeURIComponent(u.username)}`;
             const quotaMb = Math.max(1, Math.round(u.quotaBytes / 1048576));
             const maxFileMb = Math.max(1, Math.round(u.maxFileBytes / 1048576));
+            const statusKey: keyof ServerTranslations =
+              u.status === 'active' ? 'statusActive' : 'statusResetPending';
 
             const actionButtons = isSelf
-              ? `<button type="button" data-action="quota" data-id="${escapeHtml(u.userId)}" data-name="${escapeHtml(u.username)}" data-used="${u.usedBytes}" data-quota="${quotaMb}" data-maxfile="${maxFileMb}">${escapeHtml(t.btnConfig)}</button>
-                 <button type="button" class="primary" data-action="pair-self">${escapeHtml(t.btnPairSelf)}</button>`
-              : `<button type="button" class="danger" data-action="reset" data-id="${escapeHtml(u.userId)}" data-name="${escapeHtml(u.username)}">${escapeHtml(t.btnResetSlot)}</button>
-                 <button type="button" data-action="quota" data-id="${escapeHtml(u.userId)}" data-name="${escapeHtml(u.username)}" data-used="${u.usedBytes}" data-quota="${quotaMb}" data-maxfile="${maxFileMb}">${escapeHtml(t.btnConfig)}</button>
-                 <button type="button" data-copy-entry="${escapeHtml(selfEntryUrl)}">${escapeHtml(t.btnSelfEntry)}</button>`;
+              ? `<button type="button" data-action="quota" data-id="${escapeHtml(u.userId)}" data-name="${escapeHtml(u.username)}" data-used="${u.usedBytes}" data-quota="${quotaMb}" data-maxfile="${maxFileMb}" ${i18nAttr('btnConfig')}>${escapeHtml(t.btnConfig)}</button>
+                 <button type="button" class="primary" data-action="pair-self" ${i18nAttr('btnPairSelf')}>${escapeHtml(t.btnPairSelf)}</button>`
+              : `<button type="button" class="danger" data-action="reset" data-id="${escapeHtml(u.userId)}" data-name="${escapeHtml(u.username)}" ${i18nAttr('btnResetSlot')}>${escapeHtml(t.btnResetSlot)}</button>
+                 <button type="button" data-action="quota" data-id="${escapeHtml(u.userId)}" data-name="${escapeHtml(u.username)}" data-used="${u.usedBytes}" data-quota="${quotaMb}" data-maxfile="${maxFileMb}" ${i18nAttr('btnConfig')}>${escapeHtml(t.btnConfig)}</button>
+                 <button type="button" data-copy-entry="${escapeHtml(selfEntryUrl)}" ${i18nAttr('btnSelfEntry')}>${escapeHtml(t.btnSelfEntry)}</button>`;
 
             return `<tr data-user-row="${isSelf ? 'self' : 'friend'}" data-username="${escapeHtml(u.username)}">
               <td class="cell-head">
                 <strong>${escapeHtml(u.username)}</strong>
-                ${isSelf ? ` <span class="badge ok">${escapeHtml(t.youBadge)}</span>` : ''}
-                ${u.role === 'admin' ? ` <span class="badge">${escapeHtml(t.adminBadge)}</span>` : ''}
+                ${isSelf ? ` <span class="badge ok" ${i18nAttr('youBadge')}>${escapeHtml(t.youBadge)}</span>` : ''}
+                ${u.role === 'admin' ? ` <span class="badge" ${i18nAttr('adminBadge')}>${escapeHtml(t.adminBadge)}</span>` : ''}
               </td>
-              <td class="cell-meta num" data-label="${escapeHtml(t.colUsageQuota)}">
+              <td class="cell-meta num" data-label="${escapeHtml(t.colUsageQuota)}" data-i18n-label="colUsageQuota">
                 <div class="usage-cell">
                   <div>${escapeHtml(formatBytes(u.usedBytes))} / ${escapeHtml(formatBytes(u.quotaBytes))}</div>
                   <div class="bar"><div class="bar-fill" style="width:${pct}%"></div></div>
                 </div>
               </td>
-              <td class="cell-meta num" data-label="${escapeHtml(t.colMaxFile)}">${escapeHtml(formatBytes(u.maxFileBytes))}</td>
-              <td class="cell-meta num" data-label="${escapeHtml(t.colLastActive)}">${escapeHtml(lastActive)}</td>
-              <td class="cell-status"><span class="badge ${u.status === 'active' ? 'ok' : 'muted'}">${escapeHtml(u.status === 'active' ? t.statusActive : t.statusResetPending)}</span></td>
+              <td class="cell-meta num" data-label="${escapeHtml(t.colMaxFile)}" data-i18n-label="colMaxFile">${escapeHtml(formatBytes(u.maxFileBytes))}</td>
+              <td class="cell-meta num" data-label="${escapeHtml(t.colLastActive)}" data-i18n-label="colLastActive">${escapeHtml(lastActive)}</td>
+              <td class="cell-status"><span class="badge ${u.status === 'active' ? 'ok' : 'muted'}" ${i18nAttr(statusKey)}>${escapeHtml(t[statusKey])}</span></td>
               <td class="cell-actions"><div class="actions">${actionButtons}</div></td>
             </tr>`;
           })
@@ -1775,61 +1923,58 @@ export function renderAdminPage(params: {
 
   const activeInviteRows =
     activeInvitesList.length === 0
-      ? `<tr class="empty-row"><td colspan="6" class="sub">${escapeHtml(t.invitesEmpty)}</td></tr>`
+      ? `<tr class="empty-row"><td colspan="6" class="sub" ${i18nAttr('invitesEmpty')}>${escapeHtml(t.invitesEmpty)}</td></tr>`
       : activeInvitesList
           .map((inv) => {
             const inviteUrl = `${params.origin}/invite/${inv.code}`;
             const expStr = new Date(inv.expiresAt).toISOString().slice(0, 10);
-            const stateText = inv.note ? inv.note : t.statusValid;
+            const stateBadge = inv.note
+              ? `<span class="badge ok">${escapeHtml(inv.note)}</span>`
+              : `<span class="badge ok" ${i18nAttr('statusValid')}>${escapeHtml(t.statusValid)}</span>`;
             return `<tr data-invite-row="active">
               <td class="cell-head mono">${escapeHtml(inv.code)}</td>
-              <td class="cell-meta num" data-label="${escapeHtml(t.colUsedLimit)}">${inv.usedCount} / ${inv.maxUses}</td>
-              <td class="cell-meta num" data-label="${escapeHtml(t.colQuotaMaxFile)}">${escapeHtml(formatBytes(inv.quotaBytes))} / ${escapeHtml(formatBytes(inv.maxFileBytes))}</td>
-              <td class="cell-meta num" data-label="${escapeHtml(t.colExpires)}">${escapeHtml(expStr)}</td>
-              <td class="cell-status"><span class="badge ok">${escapeHtml(stateText)}</span></td>
+              <td class="cell-meta num" data-label="${escapeHtml(t.colUsedLimit)}" data-i18n-label="colUsedLimit">${inv.usedCount} / ${inv.maxUses}</td>
+              <td class="cell-meta num" data-label="${escapeHtml(t.colQuotaMaxFile)}" data-i18n-label="colQuotaMaxFile">${escapeHtml(formatBytes(inv.quotaBytes))} / ${escapeHtml(formatBytes(inv.maxFileBytes))}</td>
+              <td class="cell-meta num" data-label="${escapeHtml(t.colExpires)}" data-i18n-label="colExpires">${escapeHtml(expStr)}</td>
+              <td class="cell-status">${stateBadge}</td>
               <td class="cell-actions">
                 <div class="actions">
-                  <button type="button" class="danger" data-revoke="${escapeHtml(inv.code)}">${escapeHtml(t.btnRevoke)}</button>
-                  <button type="button" data-copy="${escapeHtml(inviteUrl)}">${escapeHtml(t.btnCopyLink)}</button>
+                  <button type="button" class="danger" data-revoke="${escapeHtml(inv.code)}" ${i18nAttr('btnRevoke')}>${escapeHtml(t.btnRevoke)}</button>
+                  <button type="button" data-copy="${escapeHtml(inviteUrl)}" ${i18nAttr('btnCopyLink')}>${escapeHtml(t.btnCopyLink)}</button>
                 </div>
               </td>
             </tr>`;
           })
           .join('');
 
-  const inactiveSummaryHtml = escapeHtml(t.inactiveDetailsTitle).replace(
-    '{n}',
-    `<span class="num">${inactiveInvitesList.length}</span>`,
-  );
-
   const inactiveInviteSection =
     inactiveInvitesList.length === 0
       ? ''
       : `<details class="fold" id="inactive-invites-details">
-          <summary><span>${inactiveSummaryHtml}</span></summary>
+          <summary><span class="num" ${i18nAttr('inactiveDetailsTitle', { n: inactiveInvitesList.length })}>${escapeHtml(fmtT(t.inactiveDetailsTitle, { n: inactiveInvitesList.length }))}</span></summary>
           <div class="fold-body">
             <div class="row-between">
-              <span class="sub" style="margin:0">${escapeHtml(t.inactiveDetailsSub)}</span>
-              <button type="button" class="danger" id="prune-invites-btn">${escapeHtml(t.btnPruneInactive)}</button>
+              <span class="sub" style="margin:0" ${i18nAttr('inactiveDetailsSub')}>${escapeHtml(t.inactiveDetailsSub)}</span>
+              <button type="button" class="danger" id="prune-invites-btn" ${i18nAttr('btnPruneInactive')}>${escapeHtml(t.btnPruneInactive)}</button>
             </div>
             <div class="table-wrap">
               <table class="data-table responsive-table">
-                <thead><tr><th>${escapeHtml(t.colInviteCode)}</th><th>${escapeHtml(t.colUsedLimit)}</th><th>${escapeHtml(t.colQuotaMaxFile)}</th><th>${escapeHtml(t.colExpires)}</th><th>${escapeHtml(t.colStatus)}</th></tr></thead>
+                <thead><tr><th ${i18nAttr('colInviteCode')}>${escapeHtml(t.colInviteCode)}</th><th ${i18nAttr('colUsedLimit')}>${escapeHtml(t.colUsedLimit)}</th><th ${i18nAttr('colQuotaMaxFile')}>${escapeHtml(t.colQuotaMaxFile)}</th><th ${i18nAttr('colExpires')}>${escapeHtml(t.colExpires)}</th><th ${i18nAttr('colStatus')}>${escapeHtml(t.colStatus)}</th></tr></thead>
                 <tbody>
                   ${inactiveInvitesList
                     .map((inv) => {
                       const expStr = new Date(inv.expiresAt).toISOString().slice(0, 10);
-                      const stateText = inv.revoked
-                        ? t.statusRevoked
+                      const stateKey: keyof ServerTranslations = inv.revoked
+                        ? 'statusRevoked'
                         : inv.expiresAt <= now
-                          ? t.statusExpired
-                          : t.statusExhausted;
+                          ? 'statusExpired'
+                          : 'statusExhausted';
                       return `<tr data-invite-row="inactive">
                         <td class="cell-head mono">${escapeHtml(inv.code)}</td>
-                        <td class="cell-meta num" data-label="${escapeHtml(t.colUsedLimit)}">${inv.usedCount} / ${inv.maxUses}</td>
-                        <td class="cell-meta num" data-label="${escapeHtml(t.colQuotaMaxFile)}">${escapeHtml(formatBytes(inv.quotaBytes))} / ${escapeHtml(formatBytes(inv.maxFileBytes))}</td>
-                        <td class="cell-meta num" data-label="${escapeHtml(t.colExpires)}">${escapeHtml(expStr)}</td>
-                        <td class="cell-status"><span class="badge muted">${escapeHtml(stateText)}</span></td>
+                        <td class="cell-meta num" data-label="${escapeHtml(t.colUsedLimit)}" data-i18n-label="colUsedLimit">${inv.usedCount} / ${inv.maxUses}</td>
+                        <td class="cell-meta num" data-label="${escapeHtml(t.colQuotaMaxFile)}" data-i18n-label="colQuotaMaxFile">${escapeHtml(formatBytes(inv.quotaBytes))} / ${escapeHtml(formatBytes(inv.maxFileBytes))}</td>
+                        <td class="cell-meta num" data-label="${escapeHtml(t.colExpires)}" data-i18n-label="colExpires">${escapeHtml(expStr)}</td>
+                        <td class="cell-status"><span class="badge muted" ${i18nAttr(stateKey)}>${escapeHtml(t[stateKey])}</span></td>
                       </tr>`;
                     })
                     .join('')}
@@ -1844,37 +1989,71 @@ export function renderAdminPage(params: {
   const body = `
   <div class="stack" style="gap:18px">
     <header class="stack" style="gap:6px">
-      ${renderTopBar({
-        title: t.appName,
-        badge: t.adminBadge,
-        locale,
-        rightExtra: `<button type="button" id="logout-btn">${escapeHtml(t.logout)}</button>`,
-      })}
-      <p class="sub" style="margin:0">${escapeHtml(fmtT(t.adminSub, { user: params.adminUsername }))}</p>
+      <div class="top-bar">
+        <div class="top-brand">
+          <h1>${escapeHtml(t.appName)}</h1>
+          <span class="badge" ${i18nAttr('adminBadge')}>${escapeHtml(t.adminBadge)}</span>
+        </div>
+        <div class="top-controls">
+          <div class="account-wrap">
+            <button type="button" id="account-menu-btn" class="account-capsule" aria-haspopup="menu" aria-expanded="false">
+              <span>${escapeHtml(params.adminUsername)}</span>
+              <span id="update-dot" class="update-dot hidden" aria-hidden="true"></span>
+              <span class="chevron" aria-hidden="true">▾</span>
+            </button>
+            <div id="account-menu" class="account-menu hidden" role="menu">
+              <div class="menu-identity">
+                <strong>${escapeHtml(params.adminUsername)}</strong>
+                <span class="badge" ${i18nAttr('adminBadge')}>${escapeHtml(t.adminBadge)}</span>
+              </div>
+              <label class="menu-row">
+                <span ${i18nAttr('langLabel')}>${escapeHtml(t.langLabel)}</span>
+                ${renderLangSelect(locale, 'admin-lang-select')}
+              </label>
+              <div class="menu-version">
+                <div class="menu-row">
+                  <span ${i18nAttr('versionLabel')}>${escapeHtml(t.versionLabel)}</span>
+                  <span class="mono">v${escapeHtml(APP_VERSION)}</span>
+                </div>
+                <div class="row-between" style="gap:6px">
+                  <span id="ver-status" class="sub" style="margin:0;font-size:12px"></span>
+                  <div class="row" style="gap:8px">
+                    <a id="ver-release-link" class="link-btn hidden" target="_blank" rel="noopener noreferrer" href="${escapeHtml(RELEASE_PAGE_URL)}" ${i18nAttr('viewRelease')}>${escapeHtml(t.viewRelease)}</a>
+                    <button type="button" id="check-update-btn" class="link-btn" ${i18nAttr('checkUpdateBtn')}>${escapeHtml(t.checkUpdateBtn)}</button>
+                  </div>
+                </div>
+              </div>
+              <hr class="menu-divider" />
+              <button type="button" id="logout-btn" class="menu-danger" ${i18nAttr('logout')}>${escapeHtml(t.logout)}</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <p class="sub" style="margin:0" ${i18nAttr('adminSub', { user: params.adminUsername })}>${escapeHtml(fmtT(t.adminSub, { user: params.adminUsername }))}</p>
     </header>
 
     <div id="msg" class="msg"></div>
 
     <section class="stats-grid">
       <div class="stat-card">
-        <div class="stat-label">${escapeHtml(t.statUsers)}</div>
+        <div class="stat-label" ${i18nAttr('statUsers')}>${escapeHtml(t.statUsers)}</div>
         <div class="stat-val">${sortedUsers.length}</div>
       </div>
       <div class="stat-card">
-        <div class="stat-label">${escapeHtml(t.statTotalUsed)}</div>
+        <div class="stat-label" ${i18nAttr('statTotalUsed')}>${escapeHtml(t.statTotalUsed)}</div>
         <div class="stat-val">${escapeHtml(formatBytes(params.totalUsedBytes))}</div>
       </div>
       <div class="stat-card">
-        <div class="stat-label">${escapeHtml(t.statActiveInvites)}</div>
+        <div class="stat-label" ${i18nAttr('statActiveInvites')}>${escapeHtml(t.statActiveInvites)}</div>
         <div class="stat-val">${activeInvitesList.length}</div>
       </div>
     </section>
 
     <section class="card stack">
-      <h2>${escapeHtml(t.usersSectionTitle)}</h2>
+      <h2 ${i18nAttr('usersSectionTitle')}>${escapeHtml(t.usersSectionTitle)}</h2>
       <div class="table-wrap">
         <table class="data-table responsive-table" id="users-table">
-          <thead><tr><th>${escapeHtml(t.colUsername)}</th><th>${escapeHtml(t.colUsageQuota)}</th><th>${escapeHtml(t.colMaxFile)}</th><th>${escapeHtml(t.colLastActive)}</th><th>${escapeHtml(t.colStatus)}</th><th>${escapeHtml(t.colActions)}</th></tr></thead>
+          <thead><tr><th ${i18nAttr('colUsername')}>${escapeHtml(t.colUsername)}</th><th ${i18nAttr('colUsageQuota')}>${escapeHtml(t.colUsageQuota)}</th><th ${i18nAttr('colMaxFile')}>${escapeHtml(t.colMaxFile)}</th><th ${i18nAttr('colLastActive')}>${escapeHtml(t.colLastActive)}</th><th ${i18nAttr('colStatus')}>${escapeHtml(t.colStatus)}</th><th ${i18nAttr('colActions')}>${escapeHtml(t.colActions)}</th></tr></thead>
           <tbody>${userRows}</tbody>
         </table>
       </div>
@@ -1882,12 +2061,12 @@ export function renderAdminPage(params: {
 
     <section class="card stack">
       <div class="row-between">
-        <h2>${escapeHtml(t.invitesSectionTitle)}</h2>
-        <button type="button" id="open-invite-dialog" class="primary">${escapeHtml(t.btnNewInvite)}</button>
+        <h2 ${i18nAttr('invitesSectionTitle')}>${escapeHtml(t.invitesSectionTitle)}</h2>
+        <button type="button" id="open-invite-dialog" class="primary" ${i18nAttr('btnNewInvite')}>${escapeHtml(t.btnNewInvite)}</button>
       </div>
       <div class="table-wrap">
         <table class="data-table responsive-table" id="invites-table">
-          <thead><tr><th>${escapeHtml(t.colInviteCode)}</th><th>${escapeHtml(t.colUsedLimit)}</th><th>${escapeHtml(t.colQuotaMaxFile)}</th><th>${escapeHtml(t.colExpires)}</th><th>${escapeHtml(t.colStatus)}</th><th>${escapeHtml(t.colActions)}</th></tr></thead>
+          <thead><tr><th ${i18nAttr('colInviteCode')}>${escapeHtml(t.colInviteCode)}</th><th ${i18nAttr('colUsedLimit')}>${escapeHtml(t.colUsedLimit)}</th><th ${i18nAttr('colQuotaMaxFile')}>${escapeHtml(t.colQuotaMaxFile)}</th><th ${i18nAttr('colExpires')}>${escapeHtml(t.colExpires)}</th><th ${i18nAttr('colStatus')}>${escapeHtml(t.colStatus)}</th><th ${i18nAttr('colActions')}>${escapeHtml(t.colActions)}</th></tr></thead>
           <tbody>${activeInviteRows}</tbody>
         </table>
       </div>
@@ -1900,44 +2079,44 @@ export function renderAdminPage(params: {
     <div class="dialog-handle" aria-hidden="true"></div>
     <div class="dialog-body stack">
       <div class="row-between">
-        <h2 id="pair-dialog-title">${escapeHtml(t.pdTitle)}</h2>
-        <button type="button" data-close-dialog="pair-dialog">${escapeHtml(t.close)}</button>
+        <h2 id="pair-dialog-title" ${i18nAttr('pdTitle')}>${escapeHtml(t.pdTitle)}</h2>
+        <button type="button" data-close-dialog="pair-dialog" ${i18nAttr('close')}>${escapeHtml(t.close)}</button>
       </div>
       <div id="pd-msg" class="msg"></div>
-      <div id="pd-loading" class="sub hidden">${escapeHtml(t.pdLoading)}</div>
+      <div id="pd-loading" class="sub hidden" ${i18nAttr('pdLoading')}>${escapeHtml(t.pdLoading)}</div>
       <form id="pd-form" class="stack">
-        <p class="sub" style="margin:0">${escapeHtml(t.pdSub)}</p>
+        <p class="sub" style="margin:0" ${i18nAttr('pdSub')}>${escapeHtml(t.pdSub)}</p>
         <label>
-          ${escapeHtml(t.pdAccountLabel)}
+          <span ${i18nAttr('pdAccountLabel')}>${escapeHtml(t.pdAccountLabel)}</span>
           <input id="pd-username" value="${escapeHtml(params.adminUsername)}" readonly />
         </label>
         <label>
-          ${escapeHtml(t.masterPasswordLabel)}
+          <span ${i18nAttr('masterPasswordLabel')}>${escapeHtml(t.masterPasswordLabel)}</span>
           <input id="pd-password" type="password" autocomplete="current-password" required />
         </label>
         <div class="row-end">
-          <button type="button" data-close-dialog="pair-dialog">${escapeHtml(t.cancel)}</button>
-          <button type="submit" id="pd-submit" class="primary num">${escapeHtml(t.pdSubmit)}</button>
+          <button type="button" data-close-dialog="pair-dialog" ${i18nAttr('cancel')}>${escapeHtml(t.cancel)}</button>
+          <button type="submit" id="pd-submit" class="primary num" ${i18nAttr('pdSubmit')}>${escapeHtml(t.pdSubmit)}</button>
         </div>
       </form>
       <div id="pd-result" class="stack hidden">
-        <a id="pd-deeplink" class="btn primary" href="#">${escapeHtml(t.openObsidianPair)}</a>
+        <a id="pd-deeplink" class="btn primary" href="#" ${i18nAttr('openObsidianPair')}>${escapeHtml(t.openObsidianPair)}</a>
         <div id="pd-qr" class="qr-box"></div>
         <div class="row-between">
           <span id="pd-countdown" class="sub num">${escapeHtml(countdownInit)}</span>
-          <button type="button" id="pd-copy-link">${escapeHtml(t.copyPairLink)}</button>
+          <button type="button" id="pd-copy-link" ${i18nAttr('copyPairLink')}>${escapeHtml(t.copyPairLink)}</button>
         </div>
         <details class="fold">
-          <summary><span>${escapeHtml(t.copyRawCodeTitle)}</span></summary>
+          <summary><span ${i18nAttr('copyRawCodeTitle')}>${escapeHtml(t.copyRawCodeTitle)}</span></summary>
           <div class="fold-body">
             <div id="pd-payload" class="recovery-box mono"></div>
             <div class="row-end">
-              <button type="button" id="pd-copy-raw">${escapeHtml(t.copyRawCodeBtn)}</button>
+              <button type="button" id="pd-copy-raw" ${i18nAttr('copyRawCodeBtn')}>${escapeHtml(t.copyRawCodeBtn)}</button>
             </div>
           </div>
         </details>
         <div class="row-end">
-          <button type="button" class="primary" data-close-dialog="pair-dialog">${escapeHtml(t.done)}</button>
+          <button type="button" class="primary" data-close-dialog="pair-dialog" ${i18nAttr('done')}>${escapeHtml(t.done)}</button>
         </div>
       </div>
     </div>
@@ -1948,16 +2127,16 @@ export function renderAdminPage(params: {
     <div class="dialog-handle" aria-hidden="true"></div>
     <div class="dialog-body stack">
       <div class="row-between">
-        <h2 id="quota-dialog-title">${escapeHtml(t.qdTitle)}</h2>
-        <button type="button" data-close-dialog="quota-dialog">${escapeHtml(t.close)}</button>
+        <h2 id="quota-dialog-title" ${i18nAttr('qdTitle')}>${escapeHtml(t.qdTitle)}</h2>
+        <button type="button" data-close-dialog="quota-dialog" ${i18nAttr('close')}>${escapeHtml(t.close)}</button>
       </div>
       <div id="qd-ref" class="ref-strip"></div>
       <div id="qd-msg" class="msg"></div>
-      <div id="qd-warn" class="msg warn">${escapeHtml(t.qdWarnBelowUsed)}</div>
+      <div id="qd-warn" class="msg warn" ${i18nAttr('qdWarnBelowUsed')}>${escapeHtml(t.qdWarnBelowUsed)}</div>
       <form id="qd-form" class="stack">
         <div class="stack" style="gap:8px">
           <label>
-            ${escapeHtml(t.qdQuotaLabel)}
+            <span ${i18nAttr('qdQuotaLabel')}>${escapeHtml(t.qdQuotaLabel)}</span>
             <input id="qd-quota" type="number" min="1" max="5120" step="1" class="num" required />
           </label>
           <div class="row">
@@ -1968,7 +2147,7 @@ export function renderAdminPage(params: {
         </div>
         <div class="stack" style="gap:8px">
           <label>
-            ${escapeHtml(t.qdMaxFileLabel)}
+            <span ${i18nAttr('qdMaxFileLabel')}>${escapeHtml(t.qdMaxFileLabel)}</span>
             <input id="qd-maxfile" type="number" min="1" max="100" step="1" class="num" required />
           </label>
           <div class="row">
@@ -1978,8 +2157,8 @@ export function renderAdminPage(params: {
           </div>
         </div>
         <div class="row-end">
-          <button type="button" data-close-dialog="quota-dialog">${escapeHtml(t.cancel)}</button>
-          <button type="submit" id="qd-submit" class="primary">${escapeHtml(t.qdSaveBtn)}</button>
+          <button type="button" data-close-dialog="quota-dialog" ${i18nAttr('cancel')}>${escapeHtml(t.cancel)}</button>
+          <button type="submit" id="qd-submit" class="primary" ${i18nAttr('qdSaveBtn')}>${escapeHtml(t.qdSaveBtn)}</button>
         </div>
       </form>
     </div>
@@ -1990,31 +2169,31 @@ export function renderAdminPage(params: {
     <div class="dialog-handle" aria-hidden="true"></div>
     <div class="dialog-body stack">
       <div class="row-between">
-        <h2 id="reset-dialog-title">${escapeHtml(t.rdTitle)}</h2>
-        <button type="button" data-close-dialog="reset-dialog">${escapeHtml(t.close)}</button>
+        <h2 id="reset-dialog-title" ${i18nAttr('rdTitle')}>${escapeHtml(t.rdTitle)}</h2>
+        <button type="button" data-close-dialog="reset-dialog" ${i18nAttr('close')}>${escapeHtml(t.close)}</button>
       </div>
       <div id="rd-msg" class="msg"></div>
       <div id="rd-confirm" class="stack">
         <p id="rd-lead" class="sub" style="margin:0"></p>
         <ul class="impact-list">
-          <li>${escapeHtml(t.rdImpact1)}</li>
-          <li>${escapeHtml(t.rdImpact2)}</li>
-          <li><strong>${escapeHtml(t.rdImpact3)}</strong></li>
+          <li ${i18nAttr('rdImpact1')}>${escapeHtml(t.rdImpact1)}</li>
+          <li ${i18nAttr('rdImpact2')}>${escapeHtml(t.rdImpact2)}</li>
+          <li><strong ${i18nAttr('rdImpact3')}>${escapeHtml(t.rdImpact3)}</strong></li>
         </ul>
         <div class="row-end">
-          <button type="button" data-close-dialog="reset-dialog">${escapeHtml(t.cancel)}</button>
-          <button type="button" id="rd-submit" class="danger-solid">${escapeHtml(t.rdSubmit)}</button>
+          <button type="button" data-close-dialog="reset-dialog" ${i18nAttr('cancel')}>${escapeHtml(t.cancel)}</button>
+          <button type="button" id="rd-submit" class="danger-solid" ${i18nAttr('rdSubmit')}>${escapeHtml(t.rdSubmit)}</button>
         </div>
       </div>
       <div id="rd-result" class="stack hidden">
         <div id="rd-summary" class="ref-strip"></div>
         <div class="row-between">
-          <span class="sub" style="margin:0">${escapeHtml(t.rdLinkLabel)}</span>
-          <button type="button" id="rd-copy">${escapeHtml(t.rdCopyLink)}</button>
+          <span class="sub" style="margin:0" ${i18nAttr('rdLinkLabel')}>${escapeHtml(t.rdLinkLabel)}</span>
+          <button type="button" id="rd-copy" ${i18nAttr('rdCopyLink')}>${escapeHtml(t.rdCopyLink)}</button>
         </div>
         <div id="rd-link" class="recovery-box mono"></div>
         <div class="row-end">
-          <button type="button" id="rd-done" class="primary">${escapeHtml(t.done)}</button>
+          <button type="button" id="rd-done" class="primary" ${i18nAttr('done')}>${escapeHtml(t.done)}</button>
         </div>
       </div>
     </div>
@@ -2025,24 +2204,24 @@ export function renderAdminPage(params: {
     <div class="dialog-handle" aria-hidden="true"></div>
     <div class="dialog-body stack">
       <div class="row-between">
-        <h2 id="invite-dialog-title">${escapeHtml(t.idTitle)}</h2>
-        <button type="button" data-close-dialog="invite-dialog">${escapeHtml(t.close)}</button>
+        <h2 id="invite-dialog-title" ${i18nAttr('idTitle')}>${escapeHtml(t.idTitle)}</h2>
+        <button type="button" data-close-dialog="invite-dialog" ${i18nAttr('close')}>${escapeHtml(t.close)}</button>
       </div>
       <div id="id-msg" class="msg"></div>
       <form id="id-form" class="stack">
         <div class="row">
           <label style="flex:1;min-width:120px">
-            ${escapeHtml(t.idDaysLabel)}
+            <span ${i18nAttr('idDaysLabel')}>${escapeHtml(t.idDaysLabel)}</span>
             <input id="id-days" type="number" min="1" max="365" value="7" class="num" required />
           </label>
           <label style="flex:1;min-width:120px">
-            ${escapeHtml(t.idUsesLabel)}
+            <span ${i18nAttr('idUsesLabel')}>${escapeHtml(t.idUsesLabel)}</span>
             <input id="id-uses" type="number" min="1" max="100" value="5" class="num" required />
           </label>
         </div>
         <div class="stack" style="gap:8px">
           <label>
-            ${escapeHtml(t.idQuotaLabel)}
+            <span ${i18nAttr('idQuotaLabel')}>${escapeHtml(t.idQuotaLabel)}</span>
             <input id="id-quota" type="number" min="1" max="5120" value="1024" class="num" required />
           </label>
           <div class="row">
@@ -2053,7 +2232,7 @@ export function renderAdminPage(params: {
         </div>
         <div class="stack" style="gap:8px">
           <label>
-            ${escapeHtml(t.idMaxFileLabel)}
+            <span ${i18nAttr('idMaxFileLabel')}>${escapeHtml(t.idMaxFileLabel)}</span>
             <input id="id-maxfile" type="number" min="1" max="100" value="20" class="num" required />
           </label>
           <div class="row">
@@ -2063,18 +2242,18 @@ export function renderAdminPage(params: {
           </div>
         </div>
         <div class="row-end">
-          <button type="button" data-close-dialog="invite-dialog">${escapeHtml(t.cancel)}</button>
-          <button type="submit" id="id-submit" class="primary">${escapeHtml(t.idSubmit)}</button>
+          <button type="button" data-close-dialog="invite-dialog" ${i18nAttr('cancel')}>${escapeHtml(t.cancel)}</button>
+          <button type="submit" id="id-submit" class="primary" ${i18nAttr('idSubmit')}>${escapeHtml(t.idSubmit)}</button>
         </div>
       </form>
       <div id="id-result" class="stack hidden">
         <div class="row-between">
-          <span class="sub" style="margin:0">${escapeHtml(t.idResultLead)}</span>
-          <button type="button" id="id-copy">${escapeHtml(t.idCopyLink)}</button>
+          <span class="sub" style="margin:0" ${i18nAttr('idResultLead')}>${escapeHtml(t.idResultLead)}</span>
+          <button type="button" id="id-copy" ${i18nAttr('idCopyLink')}>${escapeHtml(t.idCopyLink)}</button>
         </div>
         <div id="id-link" class="recovery-box mono"></div>
         <div class="row-end">
-          <button type="button" id="id-done" class="primary">${escapeHtml(t.done)}</button>
+          <button type="button" id="id-done" class="primary" ${i18nAttr('done')}>${escapeHtml(t.done)}</button>
         </div>
       </div>
     </div>
@@ -2086,47 +2265,7 @@ export function renderAdminPage(params: {
     const ADMIN_USERNAME = ${JSON.stringify(params.adminUsername)};
     const ADMIN_VK_KEY = ${JSON.stringify(ADMIN_VK_STORAGE_KEY)};
     const TOTAL_USED_BYTES = ${Number(params.totalUsedBytes)};
-    const T = ${JSON.stringify({
-      copied: t.copied,
-      btnCopiedEntry: t.btnCopiedEntry,
-      revokeFailed: t.revokeFailed,
-      pruningText: t.pruningText,
-      pruneFailed: t.pruneFailed,
-      btnPruneInactive: t.btnPruneInactive,
-      pdSubmit: t.pdSubmit,
-      pdSessionExpired: t.pdSessionExpired,
-      pdWrongPassword: t.pdWrongPassword,
-      derivingKey: t.derivingKey,
-      keyCheckFailed: t.keyCheckFailed,
-      pairCreateFailed: t.pairCreateFailed,
-      cryptoError: t.cryptoError,
-      networkError: t.networkError,
-      copyPairLink: t.copyPairLink,
-      copyRawCodeBtn: t.copyRawCodeBtn,
-      pairCountdownPrefix: t.pairCountdownPrefix,
-      pairExpiredHint: t.pairExpiredHint,
-      rateLimitedWait: t.rateLimitedWait,
-      qdTitle: t.qdTitle,
-      qdRefStrip: t.qdRefStrip,
-      qdSaveBtn: t.qdSaveBtn,
-      qdSavingText: t.qdSavingText,
-      qdSaveFailed: t.qdSaveFailed,
-      valQuotaRange: t.valQuotaRange,
-      valMaxFileRange: t.valMaxFileRange,
-      valMaxFileGtQuota: t.valMaxFileGtQuota,
-      valDaysRange: t.valDaysRange,
-      valUsesRange: t.valUsesRange,
-      rdConfirmLead: t.rdConfirmLead,
-      rdSubmit: t.rdSubmit,
-      rdSubmitting: t.rdSubmitting,
-      rdFailed: t.rdFailed,
-      rdSummary: t.rdSummary,
-      rdCopyLink: t.rdCopyLink,
-      idSubmit: t.idSubmit,
-      idSubmitting: t.idSubmitting,
-      idFailed: t.idFailed,
-      idCopyLink: t.idCopyLink,
-    })};
+    const t = (k, v) => window.__EDGE_SYNC_T__(k, v);
 
     const msg = document.getElementById('msg');
     function showTop(text, ok) { msg.textContent = text; msg.className = 'msg show ' + (ok ? 'ok' : 'err'); }
@@ -2137,9 +2276,9 @@ export function renderAdminPage(params: {
       return b + ' B';
     }
     function validateQuotaInputs(quotaMb, maxFileMb) {
-      if (!Number.isFinite(quotaMb) || quotaMb < 1 || quotaMb > 5120) return T.valQuotaRange;
-      if (!Number.isFinite(maxFileMb) || maxFileMb < 1 || maxFileMb > 100) return T.valMaxFileRange;
-      if (maxFileMb > quotaMb) return T.valMaxFileGtQuota;
+      if (!Number.isFinite(quotaMb) || quotaMb < 1 || quotaMb > 5120) return t('valQuotaRange');
+      if (!Number.isFinite(maxFileMb) || maxFileMb < 1 || maxFileMb > 100) return t('valMaxFileRange');
+      if (maxFileMb > quotaMb) return t('valMaxFileGtQuota');
       return '';
     }
     function readCachedVaultKey() {
@@ -2164,6 +2303,75 @@ export function renderAdminPage(params: {
       } catch (_) {}
     }
 
+    // Account Capsule Menu (outside click & Esc to close)
+    const menuBtn = document.getElementById('account-menu-btn');
+    const menuEl = document.getElementById('account-menu');
+    function setMenuOpen(open) {
+      menuEl.classList.toggle('hidden', !open);
+      menuBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    }
+    menuBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setMenuOpen(menuEl.classList.contains('hidden'));
+    });
+    document.addEventListener('click', (e) => {
+      if (!menuEl.classList.contains('hidden') && !menuEl.contains(e.target) && e.target !== menuBtn) {
+        setMenuOpen(false);
+      }
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !menuEl.classList.contains('hidden')) {
+        setMenuOpen(false);
+      }
+    });
+
+    // Version Check (/api/version)
+    let latestVersionState = null;
+    const verStatusEl = document.getElementById('ver-status');
+    const verReleaseLink = document.getElementById('ver-release-link');
+    const updateDot = document.getElementById('update-dot');
+    const checkUpdateBtn = document.getElementById('check-update-btn');
+
+    function renderVersionState() {
+      if (!latestVersionState) return;
+      if (latestVersionState.updateAvailable && latestVersionState.latestVersion) {
+        verStatusEl.textContent = t('updateAvailable', { v: latestVersionState.latestVersion });
+        verReleaseLink.href = latestVersionState.releaseUrl;
+        verReleaseLink.classList.remove('hidden');
+        updateDot.classList.remove('hidden');
+      } else if (latestVersionState.latestVersion) {
+        verStatusEl.textContent = t('upToDate');
+        verReleaseLink.classList.add('hidden');
+        updateDot.classList.add('hidden');
+      } else {
+        verStatusEl.textContent = t('checkUpdateFailed');
+        verReleaseLink.classList.add('hidden');
+        updateDot.classList.add('hidden');
+      }
+    }
+
+    async function fetchVersionStatus(manual) {
+      if (manual) {
+        verStatusEl.textContent = t('checkingUpdate');
+        checkUpdateBtn.disabled = true;
+      }
+      try {
+        const res = await fetch('/api/version');
+        if (res.ok) {
+          latestVersionState = await res.json();
+          renderVersionState();
+        } else if (manual) {
+          verStatusEl.textContent = t('checkUpdateFailed');
+        }
+      } catch (_) {
+        if (manual) verStatusEl.textContent = t('checkUpdateFailed');
+      } finally {
+        if (manual) checkUpdateBtn.disabled = false;
+      }
+    }
+    checkUpdateBtn.addEventListener('click', () => fetchVersionStatus(true));
+    fetchVersionStatus(false);
+
     document.querySelectorAll('dialog').forEach((dlg) => {
       dlg.addEventListener('click', (e) => {
         if (e.target === dlg) dlg.close();
@@ -2185,35 +2393,34 @@ export function renderAdminPage(params: {
     document.querySelectorAll('[data-copy]').forEach((b) => {
       b.addEventListener('click', async () => {
         await navigator.clipboard.writeText(b.dataset.copy);
-        b.textContent = T.copied;
+        b.textContent = t('copied');
       });
     });
     document.querySelectorAll('[data-copy-entry]').forEach((b) => {
       b.addEventListener('click', async () => {
         await navigator.clipboard.writeText(b.dataset.copyEntry);
-        const orig = b.textContent;
-        b.textContent = T.btnCopiedEntry;
-        setTimeout(() => { b.textContent = orig; }, 1600);
+        b.textContent = t('btnCopiedEntry');
+        setTimeout(() => { b.textContent = t('btnSelfEntry'); }, 1600);
       });
     });
     document.querySelectorAll('[data-revoke]').forEach((b) => {
       b.addEventListener('click', async () => {
         const res = await fetch('/api/admin/invites/' + encodeURIComponent(b.dataset.revoke), { method: 'DELETE' });
         if (res.ok) window.location.reload();
-        else showTop(T.revokeFailed, false);
+        else showTop(t('revokeFailed'), false);
       });
     });
     const pruneBtn = document.getElementById('prune-invites-btn');
     if (pruneBtn) {
       pruneBtn.addEventListener('click', async () => {
         pruneBtn.disabled = true;
-        pruneBtn.textContent = T.pruningText;
+        pruneBtn.textContent = t('pruningText');
         const res = await fetch('/api/admin/invites/inactive', { method: 'DELETE' });
         if (res.ok) window.location.reload();
         else {
-          showTop(T.pruneFailed, false);
+          showTop(t('pruneFailed'), false);
           pruneBtn.disabled = false;
-          pruneBtn.textContent = T.btnPruneInactive;
+          pruneBtn.textContent = t('btnPruneInactive');
         }
       });
     }
@@ -2227,16 +2434,20 @@ export function renderAdminPage(params: {
     const pdPass = document.getElementById('pd-password');
     const pdSubmit = document.getElementById('pd-submit');
     let pdTimer = null;
+    let pdDeadline = 0;
     let pdLockTimer = null;
+    let pdLockLeft = 0;
 
     function resetPairDialog() {
       if (pdTimer) { clearInterval(pdTimer); pdTimer = null; }
       if (pdLockTimer) { clearInterval(pdLockTimer); pdLockTimer = null; }
+      pdDeadline = 0;
+      pdLockLeft = 0;
       pdPass.value = '';
       pdMsg.className = 'msg';
       pdMsg.textContent = '';
       pdSubmit.disabled = false;
-      pdSubmit.textContent = T.pdSubmit;
+      pdSubmit.textContent = t('pdSubmit');
       document.getElementById('pd-qr').innerHTML = '';
       document.getElementById('pd-payload').textContent = '';
       pdLoading.classList.add('hidden');
@@ -2247,20 +2458,32 @@ export function renderAdminPage(params: {
 
     function startPdCooldown(seconds) {
       if (pdLockTimer) clearInterval(pdLockTimer);
-      let left = Math.max(1, Math.ceil(seconds));
+      pdLockLeft = Math.max(1, Math.ceil(seconds));
       pdSubmit.disabled = true;
-      pdSubmit.textContent = T.rateLimitedWait.replace('{s}', String(left));
+      pdSubmit.textContent = t('rateLimitedWait', { s: pdLockLeft });
       pdLockTimer = setInterval(() => {
-        left -= 1;
-        if (left <= 0) {
+        pdLockLeft -= 1;
+        if (pdLockLeft <= 0) {
           clearInterval(pdLockTimer);
           pdLockTimer = null;
           pdSubmit.disabled = false;
-          pdSubmit.textContent = T.pdSubmit;
+          pdSubmit.textContent = t('pdSubmit');
         } else {
-          pdSubmit.textContent = T.rateLimitedWait.replace('{s}', String(left));
+          pdSubmit.textContent = t('rateLimitedWait', { s: pdLockLeft });
         }
       }, 1000);
+    }
+
+    function renderPdCountdown() {
+      if (!pdDeadline) return;
+      const cdEl = document.getElementById('pd-countdown');
+      const left = Math.max(0, Math.ceil((pdDeadline - Date.now()) / 1000));
+      if (left <= 0) {
+        cdEl.textContent = t('pairExpiredHint');
+        if (pdTimer) { clearInterval(pdTimer); pdTimer = null; }
+      } else {
+        cdEl.textContent = t('pairCountdownPrefix', { s: left });
+      }
     }
 
     function showPairResult(vaultKeyB64, pairData) {
@@ -2287,30 +2510,20 @@ export function renderAdminPage(params: {
       pdResult.classList.remove('hidden');
 
       const copyLinkBtn = document.getElementById('pd-copy-link');
-      copyLinkBtn.textContent = T.copyPairLink;
+      copyLinkBtn.textContent = t('copyPairLink');
       copyLinkBtn.onclick = async () => {
         await navigator.clipboard.writeText(landingUrl);
-        copyLinkBtn.textContent = T.copied;
+        copyLinkBtn.textContent = t('copied');
       };
       const copyRawBtn = document.getElementById('pd-copy-raw');
-      copyRawBtn.textContent = T.copyRawCodeBtn;
+      copyRawBtn.textContent = t('copyRawCodeBtn');
       copyRawBtn.onclick = async () => {
         await navigator.clipboard.writeText(encoded);
-        copyRawBtn.textContent = T.copied;
+        copyRawBtn.textContent = t('copied');
       };
-      const deadline = pairData.expiresAt;
-      const cdEl = document.getElementById('pd-countdown');
-      const updateCd = () => {
-        const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
-        if (left <= 0) {
-          cdEl.textContent = T.pairExpiredHint;
-          if (pdTimer) { clearInterval(pdTimer); pdTimer = null; }
-        } else {
-          cdEl.textContent = T.pairCountdownPrefix.replace('{s}', String(left));
-        }
-      };
-      updateCd();
-      pdTimer = setInterval(updateCd, 1000);
+      pdDeadline = pairData.expiresAt;
+      renderPdCountdown();
+      pdTimer = setInterval(renderPdCountdown, 1000);
     }
 
     document.querySelectorAll('[data-action="pair-self"]').forEach((b) => {
@@ -2334,13 +2547,13 @@ export function renderAdminPage(params: {
             }
             if (pairRes.status === 401) {
               clearCachedVaultKey();
-              pdMsg.textContent = T.pdSessionExpired;
+              pdMsg.textContent = t('pdSessionExpired');
             } else {
-              pdMsg.textContent = pairData.error?.message || T.pairCreateFailed;
+              pdMsg.textContent = pairData.error?.message || t('pairCreateFailed');
             }
             pdMsg.className = 'msg show err';
           } catch (_) {
-            pdMsg.textContent = T.networkError;
+            pdMsg.textContent = t('networkError');
             pdMsg.className = 'msg show err';
           }
           pdLoading.classList.add('hidden');
@@ -2358,18 +2571,18 @@ export function renderAdminPage(params: {
       pdMsg.className = 'msg';
       const password = pdPass.value;
       pdSubmit.disabled = true;
-      pdSubmit.textContent = T.derivingKey;
+      pdSubmit.textContent = t('derivingKey');
       try {
         const saltRes = await fetch('/api/auth/salt?username=' + encodeURIComponent(ADMIN_USERNAME));
         const saltData = await saltRes.json();
         if (!saltRes.ok) {
-          pdMsg.textContent = saltData.error?.message || T.pdWrongPassword;
+          pdMsg.textContent = saltData.error?.message || t('pdWrongPassword');
           pdMsg.className = 'msg show err';
           if (saltRes.status === 429 && saltData.error?.retryAfterSeconds) {
             startPdCooldown(saltData.error.retryAfterSeconds);
           } else {
             pdSubmit.disabled = false;
-            pdSubmit.textContent = T.pdSubmit;
+            pdSubmit.textContent = t('pdSubmit');
           }
           return;
         }
@@ -2381,22 +2594,22 @@ export function renderAdminPage(params: {
         });
         const loginData = await loginRes.json();
         if (!loginRes.ok) {
-          pdMsg.textContent = loginData.error?.message || T.pdWrongPassword;
+          pdMsg.textContent = loginData.error?.message || t('pdWrongPassword');
           pdMsg.className = 'msg show err';
           if (loginRes.status === 429 && loginData.error?.retryAfterSeconds) {
             startPdCooldown(loginData.error.retryAfterSeconds);
           } else {
             pdSubmit.disabled = false;
-            pdSubmit.textContent = T.pdSubmit;
+            pdSubmit.textContent = t('pdSubmit');
           }
           return;
         }
         const okKey = await window.EdgeSyncCrypto.verifyKeyCheck(derived.vaultKeyBytes, loginData.keyCheck);
         if (!okKey) {
-          pdMsg.textContent = T.keyCheckFailed;
+          pdMsg.textContent = t('keyCheckFailed');
           pdMsg.className = 'msg show err';
           pdSubmit.disabled = false;
-          pdSubmit.textContent = T.pdSubmit;
+          pdSubmit.textContent = t('pdSubmit');
           return;
         }
         writeCachedVaultKey(derived.vaultKeyB64);
@@ -2407,18 +2620,18 @@ export function renderAdminPage(params: {
         });
         const pairData = await pairRes.json();
         if (!pairRes.ok) {
-          pdMsg.textContent = pairData.error?.message || T.pairCreateFailed;
+          pdMsg.textContent = pairData.error?.message || t('pairCreateFailed');
           pdMsg.className = 'msg show err';
           pdSubmit.disabled = false;
-          pdSubmit.textContent = T.pdSubmit;
+          pdSubmit.textContent = t('pdSubmit');
           return;
         }
         showPairResult(derived.vaultKeyB64, pairData);
       } catch (_) {
-        pdMsg.textContent = T.cryptoError;
+        pdMsg.textContent = t('cryptoError');
         pdMsg.className = 'msg show err';
         pdSubmit.disabled = false;
-        pdSubmit.textContent = T.pdSubmit;
+        pdSubmit.textContent = t('pdSubmit');
       }
     });
 
@@ -2431,6 +2644,7 @@ export function renderAdminPage(params: {
     const qdWarn = document.getElementById('qd-warn');
     const qdSubmit = document.getElementById('qd-submit');
     let qdTargetUserId = '';
+    let qdTargetName = '';
     let qdTargetUsedBytes = 0;
 
     function refreshQuotaValidation() {
@@ -2463,14 +2677,16 @@ export function renderAdminPage(params: {
     document.querySelectorAll('[data-action="quota"]').forEach((b) => {
       b.addEventListener('click', () => {
         qdTargetUserId = b.dataset.id;
+        qdTargetName = b.dataset.name;
         qdTargetUsedBytes = Number(b.dataset.used || 0);
-        document.getElementById('quota-dialog-title').textContent = T.qdTitle + ' · ' + b.dataset.name;
-        document.getElementById('qd-ref').textContent = T.qdRefStrip
-          .replace('{used}', fmtBytes(qdTargetUsedBytes))
-          .replace('{total}', fmtBytes(TOTAL_USED_BYTES));
+        document.getElementById('quota-dialog-title').textContent = t('qdTitle') + ' · ' + qdTargetName;
+        document.getElementById('qd-ref').textContent = t('qdRefStrip', {
+          used: fmtBytes(qdTargetUsedBytes),
+          total: fmtBytes(TOTAL_USED_BYTES),
+        });
         qdQuota.value = b.dataset.quota;
         qdMaxFile.value = b.dataset.maxfile;
-        qdSubmit.textContent = T.qdSaveBtn;
+        qdSubmit.textContent = t('qdSaveBtn');
         refreshQuotaValidation();
         quotaDialog.showModal();
       });
@@ -2480,7 +2696,7 @@ export function renderAdminPage(params: {
       e.preventDefault();
       if (!refreshQuotaValidation()) return;
       qdSubmit.disabled = true;
-      qdSubmit.textContent = T.qdSavingText;
+      qdSubmit.textContent = t('qdSavingText');
       try {
         const res = await fetch('/api/admin/users/' + encodeURIComponent(qdTargetUserId) + '/quota', {
           method: 'PATCH',
@@ -2492,19 +2708,19 @@ export function renderAdminPage(params: {
         });
         const data = await res.json();
         if (!res.ok) {
-          qdMsg.textContent = data.error?.message || T.qdSaveFailed;
+          qdMsg.textContent = data.error?.message || t('qdSaveFailed');
           qdMsg.className = 'msg show err';
           qdSubmit.disabled = false;
-          qdSubmit.textContent = T.qdSaveBtn;
+          qdSubmit.textContent = t('qdSaveBtn');
           return;
         }
         quotaDialog.close();
         window.location.reload();
       } catch (_) {
-        qdMsg.textContent = T.networkError;
+        qdMsg.textContent = t('networkError');
         qdMsg.className = 'msg show err';
         qdSubmit.disabled = false;
-        qdSubmit.textContent = T.qdSaveBtn;
+        qdSubmit.textContent = t('qdSaveBtn');
       }
     });
 
@@ -2515,6 +2731,7 @@ export function renderAdminPage(params: {
     const rdMsg = document.getElementById('rd-msg');
     const rdSubmit = document.getElementById('rd-submit');
     let rdTargetUserId = '';
+    let rdTargetName = '';
     let rdCompleted = false;
 
     resetDialog.addEventListener('close', () => {
@@ -2524,11 +2741,12 @@ export function renderAdminPage(params: {
     document.querySelectorAll('[data-action="reset"]').forEach((b) => {
       b.addEventListener('click', () => {
         rdTargetUserId = b.dataset.id;
+        rdTargetName = b.dataset.name;
         rdCompleted = false;
-        document.getElementById('rd-lead').textContent = T.rdConfirmLead.replace('{user}', b.dataset.name);
+        document.getElementById('rd-lead').textContent = t('rdConfirmLead', { user: rdTargetName });
         rdMsg.className = 'msg';
         rdSubmit.disabled = false;
-        rdSubmit.textContent = T.rdSubmit;
+        rdSubmit.textContent = t('rdSubmit');
         rdConfirm.classList.remove('hidden');
         rdResult.classList.add('hidden');
         resetDialog.showModal();
@@ -2538,7 +2756,7 @@ export function renderAdminPage(params: {
     rdSubmit.addEventListener('click', async () => {
       rdMsg.className = 'msg';
       rdSubmit.disabled = true;
-      rdSubmit.textContent = T.rdSubmitting;
+      rdSubmit.textContent = t('rdSubmitting');
       try {
         const res = await fetch('/api/admin/users/' + encodeURIComponent(rdTargetUserId) + '/reset', {
           method: 'POST',
@@ -2547,31 +2765,32 @@ export function renderAdminPage(params: {
         });
         const data = await res.json();
         if (!res.ok) {
-          rdMsg.textContent = data.error?.message || T.rdFailed;
+          rdMsg.textContent = data.error?.message || t('rdFailed');
           rdMsg.className = 'msg show err';
           rdSubmit.disabled = false;
-          rdSubmit.textContent = T.rdSubmit;
+          rdSubmit.textContent = t('rdSubmit');
           return;
         }
         rdCompleted = true;
         const resetUrl = data.inviteUrl || (window.location.origin + '/invite/' + (data.inviteCode || ''));
-        document.getElementById('rd-summary').textContent = T.rdSummary
-          .replace('{freed}', fmtBytes(data.freedBytes || 0))
-          .replace('{sessions}', String(data.revokedSessions || 0));
+        document.getElementById('rd-summary').textContent = t('rdSummary', {
+          freed: fmtBytes(data.freedBytes || 0),
+          sessions: data.revokedSessions || 0,
+        });
         document.getElementById('rd-link').textContent = resetUrl;
         rdConfirm.classList.add('hidden');
         rdResult.classList.remove('hidden');
         const copyBtn = document.getElementById('rd-copy');
-        copyBtn.textContent = T.rdCopyLink;
+        copyBtn.textContent = t('rdCopyLink');
         copyBtn.onclick = async () => {
           await navigator.clipboard.writeText(resetUrl);
-          copyBtn.textContent = T.copied;
+          copyBtn.textContent = t('copied');
         };
       } catch (_) {
-        rdMsg.textContent = T.networkError;
+        rdMsg.textContent = t('networkError');
         rdMsg.className = 'msg show err';
         rdSubmit.disabled = false;
-        rdSubmit.textContent = T.rdSubmit;
+        rdSubmit.textContent = t('rdSubmit');
       }
     });
 
@@ -2597,8 +2816,8 @@ export function renderAdminPage(params: {
       const qVal = Number(idQuota.value);
       const mfVal = Number(idMaxFile.value);
       let err = '';
-      if (!Number.isFinite(days) || days < 1 || days > 365) err = T.valDaysRange;
-      else if (!Number.isFinite(uses) || uses < 1 || uses > 100) err = T.valUsesRange;
+      if (!Number.isFinite(days) || days < 1 || days > 365) err = t('valDaysRange');
+      else if (!Number.isFinite(uses) || uses < 1 || uses > 100) err = t('valUsesRange');
       else err = validateQuotaInputs(qVal, mfVal);
       if (err) {
         idMsg.textContent = err;
@@ -2629,7 +2848,7 @@ export function renderAdminPage(params: {
       idUses.value = '5';
       idQuota.value = '1024';
       idMaxFile.value = '20';
-      idSubmit.textContent = T.idSubmit;
+      idSubmit.textContent = t('idSubmit');
       idForm.classList.remove('hidden');
       idResult.classList.add('hidden');
       refreshInviteValidation();
@@ -2640,7 +2859,7 @@ export function renderAdminPage(params: {
       e.preventDefault();
       if (!refreshInviteValidation()) return;
       idSubmit.disabled = true;
-      idSubmit.textContent = T.idSubmitting;
+      idSubmit.textContent = t('idSubmitting');
       try {
         const res = await fetch('/api/admin/invites', {
           method: 'POST',
@@ -2654,10 +2873,10 @@ export function renderAdminPage(params: {
         });
         const data = await res.json();
         if (!res.ok) {
-          idMsg.textContent = data.error?.message || T.idFailed;
+          idMsg.textContent = data.error?.message || t('idFailed');
           idMsg.className = 'msg show err';
           idSubmit.disabled = false;
-          idSubmit.textContent = T.idSubmit;
+          idSubmit.textContent = t('idSubmit');
           return;
         }
         idCompleted = true;
@@ -2666,23 +2885,42 @@ export function renderAdminPage(params: {
         idForm.classList.add('hidden');
         idResult.classList.remove('hidden');
         const copyBtn = document.getElementById('id-copy');
-        copyBtn.textContent = T.idCopyLink;
+        copyBtn.textContent = t('idCopyLink');
         copyBtn.onclick = async () => {
           await navigator.clipboard.writeText(inviteUrl);
-          copyBtn.textContent = T.copied;
+          copyBtn.textContent = t('copied');
         };
       } catch (_) {
-        idMsg.textContent = T.networkError;
+        idMsg.textContent = t('networkError');
         idMsg.className = 'msg show err';
         idSubmit.disabled = false;
-        idSubmit.textContent = T.idSubmit;
+        idSubmit.textContent = t('idSubmit');
       }
     });
 
     document.getElementById('id-done').addEventListener('click', () => {
       inviteDialog.close();
     });
+
+    // React to 0ms language switch inside live open dialogs & version status
+    window.addEventListener('edge-sync-locale-change', () => {
+      renderVersionState();
+      renderPdCountdown();
+      if (pdLockTimer && pdLockLeft > 0) pdSubmit.textContent = t('rateLimitedWait', { s: pdLockLeft });
+      if (qdTargetName && quotaDialog.open) {
+        document.getElementById('quota-dialog-title').textContent = t('qdTitle') + ' · ' + qdTargetName;
+        document.getElementById('qd-ref').textContent = t('qdRefStrip', {
+          used: fmtBytes(qdTargetUsedBytes),
+          total: fmtBytes(TOTAL_USED_BYTES),
+        });
+        refreshQuotaValidation();
+      }
+      if (rdTargetName && resetDialog.open) {
+        document.getElementById('rd-lead').textContent = t('rdConfirmLead', { user: rdTargetName });
+      }
+      if (inviteDialog.open) refreshInviteValidation();
+    });
   })();
   </script>`;
-  return layout(t.adminTitle, body, locale, true);
+  return layout(t.adminTitle, 'adminTitle', body, locale, true);
 }

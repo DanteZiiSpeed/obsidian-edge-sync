@@ -24,11 +24,16 @@ import {
   type SyncStatusState,
 } from "./types";
 import { ConflictModal } from "./ui/conflict-modal";
-import type { PairingSessionResult, PluginUIController } from "./ui/controller";
+import type {
+  PairingSessionResult,
+  PluginUIController,
+  VersionUpdateNotice,
+} from "./ui/controller";
 import { FileHistoryModal } from "./ui/history-modal";
 import { EdgeSyncSettingTab } from "./ui/settings-tab";
 import { StatusIndicator } from "./ui/status-indicator";
 import { ObsidianVaultIO } from "./vault-fs";
+import { evaluateVersionUpdate } from "./version-check";
 
 const OBSIDIAN_POLL_INTERVAL_MS = 30_000;
 
@@ -443,6 +448,16 @@ export default class EdgeSyncPlugin extends Plugin implements PluginUIController
     this.realtime?.reconnectNow();
     await this.syncEngine.scanLocalChanges();
     await this.syncEngine.syncNow();
+  }
+
+  async checkVersionUpdate(): Promise<VersionUpdateNotice | null> {
+    if (!this.syncSettings.serverUrl.trim()) return null;
+    try {
+      const info = await this.api.getVersionInfo();
+      return evaluateVersionUpdate(this.manifest.version, info);
+    } catch {
+      return null;
+    }
   }
 
   async updateScopeSettings(

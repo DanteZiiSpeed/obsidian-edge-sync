@@ -36,6 +36,7 @@ describe('Path normalization, traversal protection & .obsidian hard exclusions',
     expect(isHardExcludedPath('.obsidian/workspace-mobile.json')).toBe(true);
     expect(isHardExcludedPath('.obsidian/cache')).toBe(true);
     expect(isHardExcludedPath('.obsidian/cache/plugins.json')).toBe(true);
+    expect(isHardExcludedPath('.obsidian/plugins/edge-sync/data.json')).toBe(true);
     expect(isHardExcludedPath('.obsidian/plugins/obsidian-edge-sync/data.json')).toBe(true);
     expect(isHardExcludedPath('notes/file.lock')).toBe(true);
     expect(isHardExcludedPath('.obsidian/sync.lock')).toBe(true);

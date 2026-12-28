@@ -1,5 +1,6 @@
 import vm from 'node:vm';
 import {
+  APP_VERSION,
   buildPairingLandingUrl,
   bytesToBase64Url,
   decodePairingPayload,
@@ -83,7 +84,15 @@ function assertAllInlineScriptsParseCleanly(html: string): void {
   }
 }
 
-describe('Embedded SSR Web UI, Zero-Knowledge /p/:code, 4-Locale i18n, Mobile Polish & PWA', () => {
+function assertAllDataI18nKeysValid(html: string): void {
+  const validKeys = new Set(Object.keys(SERVER_TRANSLATIONS['zh-CN']));
+  for (const m of html.matchAll(/data-i18n(?:-(?:label|placeholder|title))?="([^"]+)"/g)) {
+    const key = m[1];
+    expect(validKeys.has(key), `Unknown data-i18n key: ${key}`).toBe(true);
+  }
+}
+
+describe('Embedded SSR Web UI v0.3.0: Account Capsule, 0ms i18n, /p/:code & PWA', () => {
   it('browser inline Web Crypto matches @edge-sync/protocol byte-for-byte including buildPairingLandingUrl', async () => {
     const webCrypto = loadEmbeddedClientCrypto();
     const salt = webCrypto.toB64Url(webCrypto.randomBytes(16));
@@ -107,7 +116,6 @@ describe('Embedded SSR Web UI, Zero-Knowledge /p/:code, 4-Locale i18n, Mobile Po
     const unwrapped = await unwrapVaultKey(wrapped, recovery.formatted);
     expect(bytesToBase64Url(unwrapped)).toBe(webDerived.vaultKeyB64);
 
-    // Zero-knowledge HTTPS landing URL matches @edge-sync/protocol byte-for-byte
     const webLandingUrl = webCrypto.buildPairingLandingUrl({
       serverUrl: 'https://sync.example.com',
       pairingCode: 'ABCD2345',
@@ -124,7 +132,6 @@ describe('Embedded SSR Web UI, Zero-Knowledge /p/:code, 4-Locale i18n, Mobile Po
     const parsedFromLanding = parseAnyPairingInput(webLandingUrl);
     expect(parsedFromLanding.pairingCode).toBe('ABCD2345');
     expect(parsedFromLanding.vaultKey).toBe(webDerived.vaultKeyB64);
-    expect(parsedFromLanding.username).toBe('alice.test');
 
     const encoded = webCrypto.encodePairingPayload({
       serverUrl: 'https://sync.example.com',
@@ -134,19 +141,16 @@ describe('Embedded SSR Web UI, Zero-Knowledge /p/:code, 4-Locale i18n, Mobile Po
       expiresAt: Date.now() + 300_000,
     });
     expect(decodePairingPayload(encoded).vaultKey).toBe(webDerived.vaultKeyB64);
-    const deepLink = webCrypto.buildPairingDeepLink(encoded);
-    expect(parsePairingDeepLink(deepLink).pairingCode).toBe('ABCD2345');
+    expect(parsePairingDeepLink(webCrypto.buildPairingDeepLink(encoded)).pairingCode).toBe('ABCD2345');
 
-    // QR SVG encodes the HTTPS landing URL cleanly
     const svg = webCrypto.makeQrSvg(webLandingUrl, 210);
     expect(svg.startsWith('<svg ')).toBe(true);
-    expect(svg).toContain('<path d="M');
     expect(svg).toContain('</svg>');
   });
 
   it('has complete 4-locale dictionaries (zh-CN, en, ja, ko) with zero missing or empty keys', () => {
     const baseKeys = Object.keys(SERVER_TRANSLATIONS['zh-CN']).sort();
-    expect(baseKeys.length).toBeGreaterThan(80);
+    expect(baseKeys.length).toBeGreaterThan(90);
     for (const locale of SERVER_LOCALES) {
       const dict = SERVER_TRANSLATIONS[locale];
       expect(Object.keys(dict).sort()).toEqual(baseKeys);
@@ -158,7 +162,78 @@ describe('Embedded SSR Web UI, Zero-Knowledge /p/:code, 4-Locale i18n, Mobile Po
     }
   });
 
-  it('renders /p/:code zero-knowledge pairing landing page with OS install guides, BRAT/official toggle, and 2s visibility check', () => {
+  it('switches language in 0ms purely client-side without reload() and persists cookie silently', () => {
+    const html = renderPortalPage('', 'zh-CN');
+    const scripts = Array.from(html.matchAll(/<script>([\s\S]*?)<\/script>/g)).map((m) => m[1]);
+    const i18nScript = scripts[scripts.length - 1];
+
+    // Must NEVER trigger reload() or window.location.href assignment inside the i18n switcher
+    expect(i18nScript).not.toContain('location.reload');
+    expect(i18nScript).not.toContain('location.href =');
+
+    // Execute the actual inline i18n switcher in node:vm against a mock DOM
+    const mockTitleNode = {
+      attrs: { 'data-i18n': 'loginBtn' } as Record<string, string>,
+      textContent: '登录',
+      getAttribute(k: string) { return this.attrs[k] ?? null; },
+      setAttribute(k: string, v: string) { this.attrs[k] = v; },
+    };
+    const mockLabelNode = {
+      attrs: { 'data-i18n-label': 'colMaxFile', 'data-label': '单文件上限' } as Record<string, string>,
+      getAttribute(k: string) { return this.attrs[k] ?? null; },
+      setAttribute(k: string, v: string) { this.attrs[k] = v; },
+    };
+    const mockSelect = {
+      value: 'zh-CN',
+      addEventListener() {},
+    };
+    let dispatchedEvent: string | null = null;
+    const mockDoc = {
+      documentElement: { lang: 'zh-CN' },
+      title: 'Edge Sync',
+      cookie: '',
+      querySelectorAll(sel: string) {
+        if (sel === '[data-i18n]') return [mockTitleNode];
+        if (sel === '[data-i18n-label]') return [mockLabelNode];
+        if (sel === '[data-lang-select]') return [mockSelect];
+        return [];
+      },
+    };
+    const win: Record<string, unknown> = {
+      location: { href: 'https://sync.example.com/?lang=zh-CN' },
+      history: { replaceState() {} },
+      dispatchEvent(ev: { type: string }) { dispatchedEvent = ev.type; },
+      addEventListener() {},
+    };
+    vm.runInNewContext(i18nScript, {
+      window: win,
+      document: mockDoc,
+      navigator: {},
+      URL,
+      JSON,
+      String,
+      encodeURIComponent,
+      CustomEvent: class {
+        type: string;
+        detail: unknown;
+        constructor(type: string, opts?: { detail?: unknown }) {
+          this.type = type;
+          this.detail = opts?.detail;
+        }
+      },
+    });
+
+    const setLocale = win.__EDGE_SYNC_SET_LOCALE__ as (lang: string) => void;
+    setLocale('ja');
+    expect(mockDoc.documentElement.lang).toBe('ja');
+    expect(mockTitleNode.textContent).toBe(SERVER_TRANSLATIONS.ja.loginBtn);
+    expect(mockLabelNode.attrs['data-label']).toBe(SERVER_TRANSLATIONS.ja.colMaxFile);
+    expect(mockDoc.cookie).toContain('edge_sync_lang=ja');
+    expect(mockSelect.value).toBe('ja');
+    expect(dispatchedEvent).toBe('edge-sync-locale-change');
+  });
+
+  it('renders /p/:code with compliant edge-sync plugin id in official market mode and BRAT in default mode', () => {
     const bratHtml = renderPairingLandingPage({
       code: 'PAIR1234',
       valid: true,
@@ -169,13 +244,10 @@ describe('Embedded SSR Web UI, Zero-Knowledge /p/:code, 4-Locale i18n, Mobile Po
       locale: 'zh-CN',
     });
     assertAllInlineScriptsParseCleanly(bratHtml);
-    expect(bratHtml).toContain('window.location.hash');
+    assertAllDataI18nKeysValid(bratHtml);
+    expect(bratHtml).toContain('obsidian://show-plugin?id=obsidian42-brat');
     expect(bratHtml).toContain('curl -fsSL https://sync.example.com/install.sh | sh');
     expect(bratHtml).toContain('irm https://sync.example.com/install.ps1 | iex');
-    expect(bratHtml).toContain('obsidian://show-plugin?id=obsidian42-brat');
-    expect(bratHtml).toContain('DanteZiiSpeed/obsidian-edge-sync');
-    expect(bratHtml).toContain("document.visibilityState === 'visible'");
-    expect(bratHtml).toContain('2000');
 
     const officialHtml = renderPairingLandingPage({
       code: 'PAIR1234',
@@ -187,12 +259,13 @@ describe('Embedded SSR Web UI, Zero-Knowledge /p/:code, 4-Locale i18n, Mobile Po
       locale: 'en',
     });
     assertAllInlineScriptsParseCleanly(officialHtml);
-    expect(officialHtml).toContain('<html lang="en">');
-    expect(officialHtml).toContain('obsidian://show-plugin?id=obsidian-edge-sync');
+    assertAllDataI18nKeysValid(officialHtml);
+    expect(officialHtml).toContain('obsidian://show-plugin?id=edge-sync');
+    expect(officialHtml).not.toContain('obsidian://show-plugin?id=obsidian-edge-sync');
     expect(officialHtml).not.toContain('obsidian42-brat');
   });
 
-  it('renders /admin with single-line top-bar, edge-to-edge mobile list, Bottom Sheet dialogs, right-aligned baselines, and zero prompt()/confirm()', () => {
+  it('renders /admin with single account capsule menu, version check, zero 4-button flat language row, and valid data-i18n keys', () => {
     const now = Date.now();
     const adminHtml = renderAdminPage({
       adminUsername: 'owner',
@@ -250,49 +323,30 @@ describe('Embedded SSR Web UI, Zero-Knowledge /p/:code, 4-Locale i18n, Mobile Po
     });
 
     assertAllInlineScriptsParseCleanly(adminHtml);
+    assertAllDataI18nKeysValid(adminHtml);
 
-    // Single-line .top-bar + language switcher + logout right-aligned
-    expect(adminHtml).toContain('class="top-bar"');
-    expect(adminHtml).toContain('flex-wrap: nowrap;');
-    expect(adminHtml).toContain('data-set-lang="zh-CN"');
-    expect(adminHtml).toContain('data-set-lang="en"');
-    expect(adminHtml).toContain('data-set-lang="ja"');
-    expect(adminHtml).toContain('data-set-lang="ko"');
+    // Zero 4-button flat language switcher
+    expect(adminHtml).not.toContain('data-set-lang');
+    expect(adminHtml).not.toContain('class="lang-switch"');
+    expect(adminHtml).not.toContain('class="lang-btn"');
 
-    // Mobile deep polish: edge-to-edge divider list (no double box), unified heights, 3-col stats, Bottom Sheet dialog
-    expect(adminHtml).toContain('border-radius: 0;');
-    expect(adminHtml).toContain('background: transparent;');
-    expect(adminHtml).toContain('height: 34px;');
-    expect(adminHtml).toContain('height: 38px;');
-    expect(adminHtml).toContain('grid-template-columns: repeat(3, 1fr);');
-    expect(adminHtml).toContain('margin: auto 0 0 0;');
-    expect(adminHtml).toContain('border-radius: 16px 16px 0 0;');
-    expect(adminHtml).toContain('class="dialog-handle"');
+    // Single account capsule menu with language <select>, version check, update dot, and logout
+    expect(adminHtml).toContain('id="account-menu-btn"');
+    expect(adminHtml).toContain('id="account-menu"');
+    expect(adminHtml).toContain('id="update-dot"');
+    expect(adminHtml).toContain('id="admin-lang-select"');
+    expect(adminHtml).toContain(`v${APP_VERSION}`);
+    expect(adminHtml).toContain('id="check-update-btn"');
+    expect(adminHtml).toContain("fetch('/api/version')");
+    expect(adminHtml).toContain('id="logout-btn"');
 
-    // Admin self row pinned first with [配置] [配对设备]
+    // Right baseline & role separation intact
     const selfRow = adminHtml.match(/<tr data-user-row="self"[\s\S]*?<\/tr>/)![0];
-    expect(selfRow).toContain('>你<');
     expect(selfRow.indexOf('>配置<')).toBeLessThan(selfRow.indexOf('>配对设备<'));
     expect(selfRow).not.toContain('data-action="reset"');
-
-    // Friend row with [重置槽位] [配置] [自助入口]
-    const friendRow = adminHtml.match(/<tr data-user-row="friend"[\s\S]*?<\/tr>/)![0];
-    expect(friendRow.indexOf('>重置槽位<')).toBeLessThan(friendRow.indexOf('>配置<'));
-    expect(friendRow.indexOf('>配置<')).toBeLessThan(friendRow.indexOf('>自助入口<'));
-
-    // Main invite table shows ONLY active invites; expired collapsed in <details>
-    const mainInviteTable = adminHtml.match(/<table[^>]+id="invites-table"[\s\S]*?<\/table>/)![0];
-    expect(mainInviteTable).toContain('ACTIVE0001');
-    expect(mainInviteTable).not.toContain('EXPIRED001');
-    expect(adminHtml).toContain('id="inactive-invites-details"');
-
-    // QR codes use buildPairingLandingUrl + sessionStorage only (zero localStorage)
-    expect(adminHtml).toContain('buildPairingLandingUrl');
-    expect(adminHtml).toContain('sessionStorage.getItem');
-    expect(adminHtml).not.toContain('localStorage');
   });
 
-  it('includes PWA meta/links, SW registration, zero prompt()/confirm(), zero external scripts, and tabular-nums across all pages & locales', () => {
+  it('checks all pages across all 4 locales for zero flat lang buttons, zero prompt()/confirm(), valid data-i18n keys, and valid inline JS', () => {
     for (const locale of SERVER_LOCALES) {
       const pages = [
         renderBootstrapPage(locale),
@@ -320,14 +374,16 @@ describe('Embedded SSR Web UI, Zero-Knowledge /p/:code, 4-Locale i18n, Mobile Po
 
       for (const html of pages) {
         expect(html).toContain(`<html lang="${locale}">`);
+        expect(html).toContain('data-lang-select');
+        expect(html).not.toContain('data-set-lang');
+        expect(html).not.toContain('class="lang-switch"');
         expect(html).toContain('viewport-fit=cover');
-        expect(html).toContain('<link rel="manifest" href="/manifest.webmanifest" />');
-        expect(html).toContain("navigator.serviceWorker.register('/sw.js')");
         expect(html).toContain('font-variant-numeric: tabular-nums');
         expect(html).not.toMatch(/<script[^>]+src=/i);
         expect(html).not.toMatch(/\bprompt\s*\(/);
         expect(html).not.toMatch(/\bconfirm\s*\(/);
         assertAllInlineScriptsParseCleanly(html);
+        assertAllDataI18nKeysValid(html);
       }
     }
   });

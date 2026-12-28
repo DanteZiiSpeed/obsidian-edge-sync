@@ -3,13 +3,16 @@
  * - GET /install.sh  (macOS & Linux POSIX sh)
  * - GET /install.ps1 (Windows PowerShell)
  *
- * Downloads the latest GitHub Release assets directly into the user's selected
- * Obsidian vault `.obsidian/plugins/obsidian-edge-sync/` and safely merges
- * `"obsidian-edge-sync"` into `community-plugins.json` without overwriting existing plugins.
+ * Installs the latest GitHub Release into `<vault>/.obsidian/plugins/edge-sync/`,
+ * safely migrates legacy `obsidian-edge-sync/data.json` if present, and merges
+ * `"edge-sync"` into `community-plugins.json` (replacing any legacy `"obsidian-edge-sync"`
+ * entry without overwriting other user plugins).
  */
 
-export const GITHUB_REPO = 'DanteZiiSpeed/obsidian-edge-sync';
-export const PLUGIN_ID = 'obsidian-edge-sync';
+import { GITHUB_REPO, PLUGIN_ID } from '@edge-sync/protocol';
+
+export { GITHUB_REPO, PLUGIN_ID };
+export const LEGACY_PLUGIN_ID = 'obsidian-edge-sync';
 const RELEASE_BASE_URL = `https://github.com/${GITHUB_REPO}/releases/latest/download`;
 
 export function renderInstallSh(): string {
@@ -18,6 +21,7 @@ set -eu
 
 REPO="${GITHUB_REPO}"
 PLUGIN_ID="${PLUGIN_ID}"
+LEGACY_ID="${LEGACY_PLUGIN_ID}"
 BASE_URL="${RELEASE_BASE_URL}"
 
 printf "\\n=== Obsidian Edge Sync Installer ===\\n"
@@ -109,26 +113,33 @@ if [ ! -d "\$SELECTED_VAULT" ]; then
 fi
 
 PLUGIN_DIR="\${SELECTED_VAULT}/.obsidian/plugins/\${PLUGIN_ID}"
+LEGACY_DIR="\${SELECTED_VAULT}/.obsidian/plugins/\${LEGACY_ID}"
 mkdir -p "\$PLUGIN_DIR"
+
+# Backward-compatible config migration from legacy obsidian-edge-sync directory
+if [ -f "\${LEGACY_DIR}/data.json" ] && [ ! -f "\${PLUGIN_DIR}/data.json" ]; then
+  cp "\${LEGACY_DIR}/data.json" "\${PLUGIN_DIR}/data.json"
+  printf "Migrated existing config from %s/data.json\\n" "\$LEGACY_ID"
+fi
 
 printf "Downloading latest release from %s ...\\n" "\$REPO"
 for file in manifest.json main.js styles.css; do
   curl -fsSL "\${BASE_URL}/\${file}" -o "\${PLUGIN_DIR}/\${file}"
 done
 
-# Safely merge plugin id into community-plugins.json without overwriting existing plugins
+# Safely merge new plugin id into community-plugins.json and replace legacy id without overwriting existing plugins
 COMMUNITY_JSON="\${SELECTED_VAULT}/.obsidian/community-plugins.json"
 if command -v python3 >/dev/null 2>&1; then
-  python3 - "\$COMMUNITY_JSON" "\$PLUGIN_ID" <<'PY'
+  python3 - "\$COMMUNITY_JSON" "\$PLUGIN_ID" "\$LEGACY_ID" <<'PY'
 import json, sys, os
-path, pid = sys.argv[1], sys.argv[2]
+path, pid, legacy = sys.argv[1], sys.argv[2], sys.argv[3]
 items = []
 if os.path.isfile(path):
     try:
         with open(path, "r", encoding="utf-8") as f:
             loaded = json.load(f)
         if isinstance(loaded, list):
-            items = [x for x in loaded if isinstance(x, str)]
+            items = [x for x in loaded if isinstance(x, str) and x != legacy]
     except Exception:
         items = []
 if pid not in items:
@@ -140,17 +151,17 @@ PY
 elif command -v node >/dev/null 2>&1; then
   node -e '
 const fs = require("fs");
-const [p, pid] = process.argv.slice(1);
+const [p, pid, legacy] = process.argv.slice(1);
 let list = [];
 if (fs.existsSync(p)) {
   try {
     const parsed = JSON.parse(fs.readFileSync(p, "utf8"));
-    if (Array.isArray(parsed)) list = parsed.filter((x) => typeof x === "string");
+    if (Array.isArray(parsed)) list = parsed.filter((x) => typeof x === "string" && x !== legacy);
   } catch (_) {}
 }
 if (!list.includes(pid)) list.push(pid);
 fs.writeFileSync(p, JSON.stringify(list, null, 2) + "\\n", "utf8");
-' "\$COMMUNITY_JSON" "\$PLUGIN_ID"
+' "\$COMMUNITY_JSON" "\$PLUGIN_ID" "\$LEGACY_ID"
 else
   if [ ! -f "\$COMMUNITY_JSON" ]; then
     printf '[\\n  "%s"\\n]\\n' "\$PLUGIN_ID" > "\$COMMUNITY_JSON"
@@ -169,6 +180,7 @@ export function renderInstallPs1(): string {
 
 $Repo = "${GITHUB_REPO}"
 $PluginId = "${PLUGIN_ID}"
+$LegacyId = "${LEGACY_PLUGIN_ID}"
 $BaseUrl = "${RELEASE_BASE_URL}"
 
 Write-Host ""
@@ -220,7 +232,16 @@ if (-not (Test-Path $SelectedVault -PathType Container)) {
 
 $ObsidianDir = Join-Path $SelectedVault ".obsidian"
 $PluginDir = Join-Path $ObsidianDir ("plugins\\" + $PluginId)
+$LegacyDir = Join-Path $ObsidianDir ("plugins\\" + $LegacyId)
 New-Item -ItemType Directory -Force -Path $PluginDir | Out-Null
+
+# Backward-compatible config migration from legacy obsidian-edge-sync directory
+$LegacyData = Join-Path $LegacyDir "data.json"
+$NewData = Join-Path $PluginDir "data.json"
+if ((Test-Path $LegacyData) -and (-not (Test-Path $NewData))) {
+  Copy-Item -Path $LegacyData -Destination $NewData
+  Write-Host "Migrated existing config from $LegacyId\\data.json"
+}
 
 Write-Host "Downloading latest release from $Repo ..."
 foreach ($File in @("manifest.json", "main.js", "styles.css")) {
@@ -229,7 +250,7 @@ foreach ($File in @("manifest.json", "main.js", "styles.css")) {
   Invoke-WebRequest -Uri $Url -OutFile $Dest -UseBasicParsing
 }
 
-# Safely merge plugin id into community-plugins.json without overwriting existing plugins
+# Safely merge new plugin id into community-plugins.json and replace legacy id without overwriting existing plugins
 $CommunityJson = Join-Path $ObsidianDir "community-plugins.json"
 $PluginList = New-Object System.Collections.ArrayList
 if (Test-Path $CommunityJson) {
@@ -237,7 +258,7 @@ if (Test-Path $CommunityJson) {
     $Existing = Get-Content -Path $CommunityJson -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($Existing -is [System.Array]) {
       foreach ($Item in $Existing) {
-        if ($Item -is [string] -and -not $PluginList.Contains($Item)) {
+        if ($Item -is [string] -and $Item -ne $LegacyId -and -not $PluginList.Contains($Item)) {
           [void]$PluginList.Add($Item)
         }
       }

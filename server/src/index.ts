@@ -36,6 +36,7 @@ import {
 } from './pwa';
 import type { VerifiedSession } from './types';
 import { VaultDO } from './vault-do';
+import { getVersionInfo } from './version';
 import {
   renderAdminPage,
   renderBootstrapPage,
@@ -137,6 +138,12 @@ export async function handleRequest(
   // Health check
   if (method === 'GET' && path === '/api/health') {
     return jsonResponse({ ok: true, service: 'obsidian-edge-sync' });
+  }
+
+  // Compliant version check endpoint (1h cached, graceful fallback, CORS enabled)
+  if (method === 'GET' && path === '/api/version') {
+    const info = await getVersionInfo();
+    return jsonResponse(info);
   }
 
   // Desktop one-line installers

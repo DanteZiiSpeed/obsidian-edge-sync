@@ -1,19 +1,22 @@
 import { PluginSettingTab, Setting } from "obsidian";
 import type { Plugin } from "obsidian";
 import { SUPPORTED_LOCALES } from "@edge-sync/protocol";
-import { extractDomain, formatBytes } from "../format";
+import { extractDomain, formatBytes, formatShortTime } from "../format";
 import { LANGUAGE_LABELS, type LanguageSetting } from "../i18n";
-import { isPaired } from "../types";
-import type { PluginUIController } from "./controller";
+import { isPaired, type SyncStatusState } from "../types";
+import type { PluginUIController, VersionUpdateNotice } from "./controller";
+import { DisconnectConfirmModal } from "./disconnect-modal";
 import { ManualLoginModal, PairingQrModal } from "./pairing-modal";
 
 /**
- * Restrained 2-section Settings Tab:
- * 1. Top Connection & Status Card
- * 2. Bottom default-collapsed <details> "同步范围" (3 sync scope items + minimal language selector)
+ * Restrained 2-section Settings Tab (v0.3.0 Desktop + Mobile polished):
+ * 1. Top Connection & Live Status Card
+ * 2. Bottom default-collapsed <details> "同步范围" with live right-aligned policy micro-summary
  */
 export class EdgeSyncSettingTab extends PluginSettingTab {
   private readonly controller: PluginUIController;
+  private unsubscribeStatus: (() => void) | null = null;
+  private versionCheckSeq = 0;
 
   constructor(plugin: Plugin, controller: PluginUIController) {
     super(plugin.app, plugin);
@@ -21,6 +24,7 @@ export class EdgeSyncSettingTab extends PluginSettingTab {
   }
 
   display(): void {
+    this.cleanupSubscriptions();
     const { containerEl } = this;
     containerEl.empty();
     containerEl.addClass("edge-sync-settings");
@@ -29,26 +33,110 @@ export class EdgeSyncSettingTab extends PluginSettingTab {
     this.renderSyncScopeSection(containerEl);
   }
 
+  hide(): void {
+    this.cleanupSubscriptions();
+  }
+
+  private cleanupSubscriptions(): void {
+    this.unsubscribeStatus?.();
+    this.unsubscribeStatus = null;
+    this.versionCheckSeq++;
+  }
+
+  private countTrackedFiles(): number {
+    const files = this.controller.getSyncState().files;
+    let count = 0;
+    for (const rec of Object.values(files)) {
+      if (!rec.deleted) count++;
+    }
+    return count;
+  }
+
+  private formatLiveStatus(status: SyncStatusState): { dotClass: string; text: string } {
+    const fileCount = this.countTrackedFiles();
+    switch (status.phase) {
+      case "syncing":
+        return {
+          dotClass: "is-syncing",
+          text:
+            status.progress && status.progress.totalChunks > 0
+              ? this.controller.t("settings.statusSyncingChunks", {
+                  completed: status.progress.completedChunks,
+                  total: status.progress.totalChunks,
+                })
+              : this.controller.t("settings.statusSyncingCheck"),
+        };
+      case "offline":
+        return {
+          dotClass: "is-warn",
+          text: this.controller.t("settings.statusOffline"),
+        };
+      case "conflict":
+        return {
+          dotClass: "is-warn",
+          text: this.controller.t("settings.statusConflict", { count: status.conflictCount }),
+        };
+      case "quota_exceeded":
+        return {
+          dotClass: "is-error",
+          text: this.controller.t("settings.statusQuota"),
+        };
+      case "auth_revoked":
+      case "password_error":
+        return {
+          dotClass: "is-error",
+          text: this.controller.t("settings.statusPaused"),
+        };
+      case "error":
+        return {
+          dotClass: "is-error",
+          text: this.controller.t("settings.statusError"),
+        };
+      case "idle":
+      default:
+        return {
+          dotClass: "is-live",
+          text: status.lastSyncedAt
+            ? this.controller.t("settings.statusLiveSynced", {
+                count: fileCount,
+                time: formatShortTime(status.lastSyncedAt),
+              })
+            : this.controller.t("settings.statusConnectedCount", { count: fileCount }),
+        };
+    }
+  }
+
   private renderConnectionCard(parent: HTMLElement): void {
     const settings = this.controller.getSettings();
     const state = this.controller.getSyncState();
     const card = parent.createDiv({ cls: "edge-sync-card" });
 
     if (!isPaired(settings)) {
-      const row = card.createDiv({ cls: "edge-sync-pair-row" });
-      const input = row.createEl("input", {
-        cls: "edge-sync-pair-input",
+      // Spacious vertical unpaired layout (zero squeeze on mobile)
+      const intro = card.createDiv({ cls: "edge-sync-connect-intro" });
+      intro.createEl("h3", {
+        cls: "edge-sync-connect-title",
+        text: this.controller.t("settings.connectTitle"),
+      });
+      intro.createEl("p", {
+        cls: "edge-sync-connect-desc",
+        text: this.controller.t("settings.connectDesc"),
+      });
+
+      const input = card.createEl("input", {
+        cls: "edge-sync-input edge-sync-pair-input",
         type: "text",
         placeholder: this.controller.t("settings.pairPlaceholder"),
       });
 
-      const connectBtn = row.createEl("button", {
-        cls: "mod-cta",
-        text: this.controller.t("settings.connect"),
-      });
-
       const errorEl = card.createEl("p", { cls: "edge-sync-error-inline edge-sync-tabular" });
       errorEl.style.display = "none";
+
+      const connectBtn = card.createEl("button", {
+        cls: "mod-cta edge-sync-full-btn",
+        type: "button",
+        text: this.controller.t("settings.connect"),
+      });
 
       const doConnect = async () => {
         const raw = input.value.trim();
@@ -82,25 +170,12 @@ export class EdgeSyncSettingTab extends PluginSettingTab {
         }
       });
 
-      const footer = card.createDiv({ cls: "edge-sync-card-footer" });
-      const webLinkBtn = footer.createEl("button", {
-        cls: "edge-sync-link-btn",
-        type: "button",
-        text: this.controller.t("settings.openPortal"),
-      });
-      webLinkBtn.addEventListener("click", () => {
-        const url = settings.serverUrl.trim();
-        if (url) {
-          window.open(url, "_blank", "noopener,noreferrer");
-        } else {
-          new ManualLoginModal(this.controller, () => this.display()).open();
-        }
-      });
+      card.createEl("hr", { cls: "edge-sync-divider" });
 
-      const manualBtn = footer.createEl("button", {
-        cls: "edge-sync-link-btn",
+      const manualBtn = card.createEl("button", {
+        cls: "edge-sync-full-btn",
         type: "button",
-        text: this.controller.t("settings.manualLoginLink"),
+        text: this.controller.t("settings.manualLoginBtn"),
       });
       manualBtn.addEventListener("click", () => {
         new ManualLoginModal(this.controller, () => this.display()).open();
@@ -108,7 +183,7 @@ export class EdgeSyncSettingTab extends PluginSettingTab {
       return;
     }
 
-    // Paired state card
+    // ---- Paired state card ----
     const header = card.createDiv({ cls: "edge-sync-card-header" });
     header.createDiv({
       cls: "edge-sync-identity",
@@ -116,32 +191,43 @@ export class EdgeSyncSettingTab extends PluginSettingTab {
     });
 
     const disconnectBtn = header.createEl("button", {
-      cls: "edge-sync-link-btn",
+      cls: "edge-sync-ghost-danger",
       type: "button",
       text: this.controller.t("settings.disconnect"),
     });
-    disconnectBtn.addEventListener("click", async () => {
-      await this.controller.disconnect();
-      this.display();
+    disconnectBtn.addEventListener("click", () => {
+      new DisconnectConfirmModal(this.controller, () => this.display()).open();
     });
 
-    // Real tabular-nums storage bar
-    const used = Math.max(0, state.usedBytes);
-    const quota = Math.max(1, state.quotaBytes);
-    const ratio = Math.min(1, used / quota);
+    // Real-time sync status strip (reassurance core, live-updated via onStatusChange)
+    const statusStrip = card.createDiv({ cls: "edge-sync-status-strip edge-sync-tabular" });
+    const statusDot = statusStrip.createSpan({ cls: "edge-sync-status-dot" });
+    const statusText = statusStrip.createSpan({ cls: "edge-sync-status-text" });
 
+    // Gentle on-demand update bar slot (0 height / hidden unless newer version exists)
+    const updateSlot = card.createDiv({ cls: "edge-sync-update-slot" });
+    updateSlot.style.display = "none";
+
+    // Real tabular-nums storage bar
     const quotaWrap = card.createDiv({ cls: "edge-sync-quota-wrap" });
     const quotaRow = quotaWrap.createDiv({ cls: "edge-sync-quota-row edge-sync-tabular" });
     quotaRow.createSpan({ text: this.controller.t("settings.cloudStorage") });
-    quotaRow.createSpan({ text: `${formatBytes(used)} / ${formatBytes(quota)}` });
-
+    const quotaValEl = quotaRow.createSpan();
     const track = quotaWrap.createDiv({ cls: "edge-sync-quota-track" });
-    const fill = track.createDiv({
-      cls:
+    const fillEl = track.createDiv({ cls: "edge-sync-quota-fill" });
+
+    const renderQuota = () => {
+      const latestState = this.controller.getSyncState();
+      const used = Math.max(0, latestState.usedBytes);
+      const quota = Math.max(1, latestState.quotaBytes);
+      const ratio = Math.min(1, used / quota);
+      quotaValEl.textContent = `${formatBytes(used)} / ${formatBytes(quota)}`;
+      fillEl.className =
         "edge-sync-quota-fill" +
-        (ratio >= 0.95 ? " is-full" : ratio >= 0.8 ? " is-warn" : ""),
-    });
-    fill.style.width = `${(ratio * 100).toFixed(1)}%`;
+        (ratio >= 0.95 ? " is-full" : ratio >= 0.8 ? " is-warn" : "");
+      fillEl.style.width = `${(ratio * 100).toFixed(1)}%`;
+    };
+    renderQuota();
 
     // Conflict entry shown ONLY when conflicts exist
     if (state.conflicts.length > 0) {
@@ -151,6 +237,7 @@ export class EdgeSyncSettingTab extends PluginSettingTab {
         text: this.controller.t("settings.conflictBanner", { count: state.conflicts.length }),
       });
       const resolveBtn = banner.createEl("button", {
+        type: "button",
         text: this.controller.t("settings.resolveConflicts"),
       });
       resolveBtn.addEventListener("click", () => {
@@ -158,24 +245,91 @@ export class EdgeSyncSettingTab extends PluginSettingTab {
       });
     }
 
-    const actions = card.createDiv({ cls: "edge-sync-card-footer" });
+    // Bottom side-by-side Primary / Secondary action bar (50/50 equal width on mobile)
+    const actions = card.createDiv({ cls: "edge-sync-card-actions" });
+
+    const syncNowBtn = actions.createEl("button", {
+      cls: "edge-sync-action-btn",
+      type: "button",
+      text: this.controller.t("settings.syncNow"),
+    });
+    syncNowBtn.addEventListener("click", () => {
+      void this.controller.triggerSyncNow();
+    });
+
     const pairNewBtn = actions.createEl("button", {
-      cls: "mod-cta",
+      cls: "mod-cta edge-sync-action-btn",
+      type: "button",
       text: this.controller.t("settings.pairNewDevice"),
     });
     pairNewBtn.addEventListener("click", () => {
       new PairingQrModal(this.controller).open();
     });
+
+    // Bind live status updates cleanly
+    const applyLiveStatus = (status: SyncStatusState) => {
+      const info = this.formatLiveStatus(status);
+      statusDot.className = `edge-sync-status-dot ${info.dotClass}`;
+      statusText.textContent = info.text;
+
+      const isSyncing = status.phase === "syncing";
+      syncNowBtn.disabled = isSyncing;
+      syncNowBtn.textContent = isSyncing
+        ? this.controller.t("settings.syncingNow")
+        : this.controller.t("settings.syncNow");
+
+      renderQuota();
+    };
+    applyLiveStatus(this.controller.getStatus());
+    this.unsubscribeStatus = this.controller.onStatusChange(applyLiveStatus);
+
+    // Silent background version check (read-only, renders ONLY when newer version exists)
+    const checkSeq = ++this.versionCheckSeq;
+    void this.controller.checkVersionUpdate().then((notice: VersionUpdateNotice | null) => {
+      if (checkSeq !== this.versionCheckSeq || !notice) return;
+      updateSlot.empty();
+      updateSlot.style.display = "flex";
+      updateSlot.createSpan({
+        cls: "edge-sync-tabular",
+        text: this.controller.t("settings.updateAvailable", { version: notice.latestVersion }),
+      });
+      const releaseLink = updateSlot.createEl("a", {
+        cls: "edge-sync-update-link",
+        text: this.controller.t("settings.viewRelease"),
+        href: notice.releaseUrl,
+      });
+      releaseLink.setAttribute("target", "_blank");
+      releaseLink.setAttribute("rel", "noopener noreferrer");
+    });
+  }
+
+  private formatScopeMicroSummary(): string {
+    const settings = this.controller.getSettings();
+    const key = settings.syncObsidianConfig
+      ? "settings.scopeBadgeWithConfig"
+      : "settings.scopeBadgeNotesOnly";
+    return this.controller.t(key, { maxMB: settings.maxFileSizeMB });
   }
 
   private renderSyncScopeSection(parent: HTMLElement): void {
     const settings = this.controller.getSettings();
     const details = parent.createEl("details", { cls: "edge-sync-scope-details" });
     // Collapsed by default (do not set open attribute)
-    details.createEl("summary", {
-      cls: "edge-sync-scope-summary",
+    const summary = details.createEl("summary", { cls: "edge-sync-scope-summary" });
+    summary.createSpan({
+      cls: "edge-sync-scope-title",
       text: this.controller.t("settings.scopeSummary"),
     });
+    const summaryRight = summary.createSpan({ cls: "edge-sync-scope-right" });
+    const microBadge = summaryRight.createSpan({
+      cls: "edge-sync-scope-badge edge-sync-tabular",
+      text: this.formatScopeMicroSummary(),
+    });
+    summaryRight.createSpan({ cls: "edge-sync-scope-chevron", text: "▸" });
+
+    const refreshMicroBadge = () => {
+      microBadge.textContent = this.formatScopeMicroSummary();
+    };
 
     const body = details.createDiv({ cls: "edge-sync-scope-body" });
 
@@ -186,6 +340,7 @@ export class EdgeSyncSettingTab extends PluginSettingTab {
       .addToggle((toggle) => {
         toggle.setValue(settings.syncObsidianConfig).onChange(async (value) => {
           await this.controller.updateScopeSettings({ syncObsidianConfig: value });
+          refreshMicroBadge();
         });
       });
 
@@ -203,6 +358,7 @@ export class EdgeSyncSettingTab extends PluginSettingTab {
           const parsed = Number.parseInt(raw, 10);
           if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 100) {
             await this.controller.updateScopeSettings({ maxFileSizeMB: parsed });
+            refreshMicroBadge();
           }
         });
       });

@@ -1,4 +1,5 @@
 import {
+  APP_VERSION,
   createKeyCheck,
   deriveMasterKeys,
   generateRecoveryKey,
@@ -18,8 +19,10 @@ import {
   type LoginResponse,
   type ReinitVaultResponse,
   type ServerStatusResponse,
+  type VersionInfoResponse,
 } from '@edge-sync/protocol';
 import { describe, expect, it } from 'vitest';
+import { getVersionInfo, resetVersionCacheForTests } from '../src/version';
 import { createTestServer } from './do-harness';
 
 async function makeUserCredentials(username: string, masterPassword: string) {
@@ -804,6 +807,9 @@ describe('AuthDO & Admin & Pairing & Web UI', () => {
     expect(shRes.headers.get('Content-Type')).toContain('text/plain');
     const sh = await shRes.text();
     expect(sh).toContain('DanteZiiSpeed/obsidian-edge-sync/releases/latest/download');
+    expect(sh).toContain('PLUGIN_ID="edge-sync"');
+    expect(sh).toContain('LEGACY_ID="obsidian-edge-sync"');
+    expect(sh).toContain('data.json');
     expect(sh).toContain('obsidian.json');
     expect(sh).toContain('community-plugins.json');
 
@@ -811,6 +817,9 @@ describe('AuthDO & Admin & Pairing & Web UI', () => {
     expect(psRes.status).toBe(200);
     const ps = await psRes.text();
     expect(ps).toContain('DanteZiiSpeed/obsidian-edge-sync/releases/latest/download');
+    expect(ps).toContain('$PluginId = "edge-sync"');
+    expect(ps).toContain('$LegacyId = "obsidian-edge-sync"');
+    expect(ps).toContain('data.json');
     expect(ps).toContain('obsidian.json');
     expect(ps).toContain('community-plugins.json');
 
@@ -828,6 +837,51 @@ describe('AuthDO & Admin & Pairing & Web UI', () => {
     const jaHtml = await jaRes.text();
     expect(jaHtml).toContain('<html lang="ja">');
     expect(jaHtml).toContain('Edge Sync 初期設定');
+  });
+
+  it('serves GET /api/version with 1h cache, semver comparison, CORS headers, and graceful degradation', async () => {
+    resetVersionCacheForTests();
+    let fetchCalls = 0;
+    const mockFetchUpgrade = (async () => {
+      fetchCalls++;
+      return new Response(JSON.stringify({ tag_name: 'v0.9.0' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as unknown as typeof fetch;
+
+    const now = 1_700_000_000_000;
+    const info1 = await getVersionInfo(mockFetchUpgrade, now);
+    expect(info1.currentVersion).toBe(APP_VERSION);
+    expect(info1.latestVersion).toBe('0.9.0');
+    expect(info1.updateAvailable).toBe(true);
+    expect(info1.releaseUrl).toBe('https://github.com/DanteZiiSpeed/obsidian-edge-sync/releases/latest');
+    expect(fetchCalls).toBe(1);
+
+    // Cached within 1 hour -> zero additional fetch calls
+    const info2 = await getVersionInfo(mockFetchUpgrade, now + 30 * 60 * 1000);
+    expect(info2.latestVersion).toBe('0.9.0');
+    expect(fetchCalls).toBe(1);
+
+    // Graceful degradation on network error / timeout -> never throws
+    resetVersionCacheForTests();
+    const mockFetchFail = (async () => {
+      throw new Error('network down');
+    }) as unknown as typeof fetch;
+    const degraded = await getVersionInfo(mockFetchFail, now);
+    expect(degraded.currentVersion).toBe(APP_VERSION);
+    expect(degraded.latestVersion).toBeNull();
+    expect(degraded.updateAvailable).toBe(false);
+
+    // HTTP route /api/version returns cached VersionInfoResponse with CORS headers
+    const srv = createTestServer();
+    const res = await srv.fetch('/api/version');
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    const body = (await res.json()) as VersionInfoResponse;
+    expect(body.currentVersion).toBe(APP_VERSION);
+    expect(body.releaseUrl).toContain('DanteZiiSpeed/obsidian-edge-sync/releases/latest');
+    resetVersionCacheForTests();
   });
 
   it('allows admin quota adjustment and user slot reset (revoking tokens, wiping vault, allowing reinit)', async () => {

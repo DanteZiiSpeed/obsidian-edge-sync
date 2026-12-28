@@ -20,6 +20,12 @@ export function formatTimestamp(ms: number): string {
   );
 }
 
+export function formatShortTime(ms: number): string {
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 export function formatCountdown(remainingMs: number): string {
   const totalSec = Math.max(0, Math.ceil(remainingMs / 1000));
   const m = Math.floor(totalSec / 60);

@@ -21,6 +21,11 @@ export interface PairingSessionResult {
   expiresAt: number;
 }
 
+export interface VersionUpdateNotice {
+  latestVersion: string;
+  releaseUrl: string;
+}
+
 export interface PluginUIController {
   readonly app: App;
   readonly isMobile: boolean;
@@ -47,6 +52,8 @@ export interface PluginUIController {
   openConflictModal(): void;
   /** Trigger an immediate sync pull/push */
   triggerSyncNow(): Promise<void>;
+  /** Silently checks server /api/version against manifest.version; returns notice ONLY if newer version exists */
+  checkVersionUpdate(): Promise<VersionUpdateNotice | null>;
   /** Persist updated scope & language settings */
   updateScopeSettings(
     patch: Partial<

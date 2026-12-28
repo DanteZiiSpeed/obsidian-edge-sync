@@ -64,6 +64,15 @@ export interface ServerStatusResponse {
   protocolVersion: number;
 }
 
+/** GET /api/version */
+export interface VersionInfoResponse {
+  currentVersion: string;
+  latestVersion: string | null;
+  releaseUrl: string;
+  checkedAt: number;
+  updateAvailable: boolean;
+}
+
 /** POST /api/bootstrap */
 export interface BootstrapRequest {
   username: string;

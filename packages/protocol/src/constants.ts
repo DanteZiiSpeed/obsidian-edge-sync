@@ -5,6 +5,15 @@
 
 export const PROTOCOL_VERSION = 1 as const;
 
+/** Canonical Obsidian Community Plugin ID (no prohibited `obsidian-` prefix). */
+export const PLUGIN_ID = 'edge-sync';
+
+/** Current release version shared across protocol, server, and plugin. */
+export const APP_VERSION = '0.3.0';
+
+/** Canonical GitHub repository slug (`owner/repo`). */
+export const GITHUB_REPO = 'DanteZiiSpeed/obsidian-edge-sync';
+
 /** Fixed plaintext chunk size: 512 KiB (524,288 bytes). */
 export const CHUNK_SIZE = 512 * 1024;
 

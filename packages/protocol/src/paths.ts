@@ -9,6 +9,7 @@ const HARD_EXCLUDED_EXACT_LOWER = new Set<string>([
   '.obsidian/workspace',
   '.obsidian/cache',
   '.obsidian/indexeddb',
+  '.obsidian/plugins/edge-sync/data.json',
   '.obsidian/plugins/obsidian-edge-sync/data.json',
 ]);
 
