@@ -1,9 +1,12 @@
 import { Modal } from "obsidian";
+import { ApiError } from "../api-client";
+import { RateLimitError } from "../auth";
 import { formatCountdown } from "../format";
 import type { PairingSessionResult, PluginUIController } from "./controller";
 
 /**
- * 3-minute ephemeral QR + short code modal for pairing a new device from an already-paired device.
+ * 5-minute ephemeral QR + HTTPS landing URL modal for pairing a new device from an already-paired device.
+ * Primary copy button copies the zero-knowledge HTTPS landing URL; raw `edgesync1:...` code is tucked inside `<details>`.
  */
 export class PairingQrModal extends Modal {
   private readonly controller: PluginUIController;
@@ -23,7 +26,7 @@ export class PairingQrModal extends Modal {
       this.renderSession();
       this.startCountdown();
     } catch (err) {
-      this.errorMsg = err instanceof Error ? err.message : "创建配对会话失败";
+      this.errorMsg = err instanceof Error ? err.message : this.controller.t("qr.createFailed");
       this.renderError();
     }
   }
@@ -40,15 +43,15 @@ export class PairingQrModal extends Modal {
     const { contentEl } = this;
     contentEl.empty();
     const wrap = contentEl.createDiv({ cls: "edge-sync-qr-modal" });
-    wrap.createEl("h3", { text: "配对新设备" });
-    wrap.createEl("p", { cls: "edge-sync-panel-scope", text: "正在生成 3 分钟一次性配对码…" });
+    wrap.createEl("h3", { text: this.controller.t("qr.title") });
+    wrap.createEl("p", { cls: "edge-sync-panel-scope", text: this.controller.t("qr.generating") });
   }
 
   private renderError(): void {
     const { contentEl } = this;
     contentEl.empty();
     const wrap = contentEl.createDiv({ cls: "edge-sync-qr-modal" });
-    wrap.createEl("h3", { text: "配对新设备" });
+    wrap.createEl("h3", { text: this.controller.t("qr.title") });
     wrap.createEl("p", { cls: "edge-sync-error-inline", text: this.errorMsg });
   }
 
@@ -58,38 +61,71 @@ export class PairingQrModal extends Modal {
     contentEl.empty();
 
     const wrap = contentEl.createDiv({ cls: "edge-sync-qr-modal" });
-    wrap.createEl("h3", { text: "配对新设备" });
+    wrap.createEl("h3", { text: this.controller.t("qr.title") });
 
     const qrBox = wrap.createDiv({ cls: "edge-sync-qr-box" });
     qrBox.innerHTML = this.session.qrSvg;
 
     const countdownEl = wrap.createDiv({
       cls: "edge-sync-countdown edge-sync-tabular",
-      text: `有效期剩余 ${formatCountdown(this.session.expiresAt - Date.now())}`,
+      text: this.controller.t("qr.countdown", {
+        time: formatCountdown(this.session.expiresAt - Date.now()),
+      }),
     });
     countdownEl.dataset.role = "countdown";
 
     wrap.createEl("p", {
       cls: "edge-sync-panel-scope",
-      text: "在新设备扫描二维码，或复制下方配对码粘贴到插件设置中。配对码仅可使用一次。",
+      text: this.controller.t("qr.hint"),
     });
 
     wrap.createDiv({
       cls: "edge-sync-qr-code-text",
-      text: this.session.deepLinkUrl,
+      text: this.session.landingUrl,
     });
 
-    const copyBtn = wrap.createEl("button", { cls: "mod-cta", text: "复制配对码" });
-    copyBtn.addEventListener("click", async () => {
+    const copyLandingBtn = wrap.createEl("button", {
+      cls: "mod-cta",
+      text: this.controller.t("qr.copyLandingLink"),
+    });
+    copyLandingBtn.addEventListener("click", async () => {
       if (!this.session) return;
       try {
-        await navigator.clipboard.writeText(this.session.deepLinkUrl);
-        copyBtn.textContent = "已复制";
+        await navigator.clipboard.writeText(this.session.landingUrl);
+        copyLandingBtn.textContent = this.controller.t("qr.copied");
         window.setTimeout(() => {
-          copyBtn.textContent = "复制配对码";
+          copyLandingBtn.textContent = this.controller.t("qr.copyLandingLink");
         }, 1600);
       } catch {
         // Fallback: text box is already user-select: all
+      }
+    });
+
+    // Collapsible raw `edgesync1:...` pairing code fallback
+    const rawDetails = wrap.createEl("details", { cls: "edge-sync-raw-details" });
+    rawDetails.createEl("summary", {
+      cls: "edge-sync-raw-summary",
+      text: this.controller.t("qr.rawCodeSummary"),
+    });
+    const rawBody = rawDetails.createDiv({ cls: "edge-sync-raw-body" });
+    rawBody.createDiv({
+      cls: "edge-sync-qr-code-text",
+      text: this.session.rawPairingCode,
+    });
+    const copyRawBtn = rawBody.createEl("button", {
+      type: "button",
+      text: this.controller.t("qr.copyRawCode"),
+    });
+    copyRawBtn.addEventListener("click", async () => {
+      if (!this.session) return;
+      try {
+        await navigator.clipboard.writeText(this.session.rawPairingCode);
+        copyRawBtn.textContent = this.controller.t("qr.copied");
+        window.setTimeout(() => {
+          copyRawBtn.textContent = this.controller.t("qr.copyRawCode");
+        }, 1600);
+      } catch {
+        // Fallback: text box is selectable
       }
     });
   }
@@ -101,13 +137,15 @@ export class PairingQrModal extends Modal {
       const el = this.contentEl.querySelector<HTMLElement>('[data-role="countdown"]');
       if (!el) return;
       if (remaining <= 0) {
-        el.textContent = "配对码已过期，请关闭后重新生成";
+        el.textContent = this.controller.t("qr.expired");
         if (this.timerId !== null) {
           window.clearInterval(this.timerId);
           this.timerId = null;
         }
       } else {
-        el.textContent = `有效期剩余 ${formatCountdown(remaining)}`;
+        el.textContent = this.controller.t("qr.countdown", {
+          time: formatCountdown(remaining),
+        });
       }
     }, 1000);
   }
@@ -115,11 +153,12 @@ export class PairingQrModal extends Modal {
 
 /**
  * Manual login modal: Server URL + Username + Master Password.
- * Verifies keyCheck before accepting login so wrong master passwords are immediately blocked.
+ * Verifies keyCheck before accepting login and shows real tabular-nums cooldown on HTTP 429 RATE_LIMITED.
  */
 export class ManualLoginModal extends Modal {
   private readonly controller: PluginUIController;
   private readonly onSuccess: () => void;
+  private cooldownTimer: number | null = null;
 
   constructor(controller: PluginUIController, onSuccess: () => void) {
     super(controller.app);
@@ -130,12 +169,12 @@ export class ManualLoginModal extends Modal {
   onOpen(): void {
     const { contentEl } = this;
     contentEl.empty();
-    contentEl.createEl("h3", { text: "使用主密码登录" });
+    contentEl.createEl("h3", { text: this.controller.t("login.title") });
 
     const form = contentEl.createEl("form", { cls: "edge-sync-form" });
 
     const urlField = form.createDiv({ cls: "edge-sync-field" });
-    urlField.createEl("label", { text: "同步服务地址" });
+    urlField.createEl("label", { text: this.controller.t("login.serverUrl") });
     const urlInput = urlField.createEl("input", {
       type: "url",
       placeholder: "https://sync.example.workers.dev",
@@ -143,7 +182,7 @@ export class ManualLoginModal extends Modal {
     });
 
     const userField = form.createDiv({ cls: "edge-sync-field" });
-    userField.createEl("label", { text: "用户名" });
+    userField.createEl("label", { text: this.controller.t("login.username") });
     const userInput = userField.createEl("input", {
       type: "text",
       placeholder: "username",
@@ -151,51 +190,93 @@ export class ManualLoginModal extends Modal {
     });
 
     const passField = form.createDiv({ cls: "edge-sync-field" });
-    passField.createEl("label", { text: "主密码（仅在本地派生密钥，绝不上传）" });
+    passField.createEl("label", { text: this.controller.t("login.password") });
     const passInput = passField.createEl("input", {
       type: "password",
-      placeholder: "输入主密码",
+      placeholder: this.controller.t("login.passwordPlaceholder"),
     });
 
-    const errEl = form.createEl("p", { cls: "edge-sync-error-inline" });
+    const errEl = form.createEl("p", { cls: "edge-sync-error-inline edge-sync-tabular" });
     errEl.style.display = "none";
 
     const submitBtn = form.createEl("button", {
-      cls: "mod-cta",
+      cls: "mod-cta edge-sync-tabular",
       type: "submit",
-      text: "验证并连接",
+      text: this.controller.t("login.submit"),
     });
+
+    const clearCooldown = () => {
+      if (this.cooldownTimer !== null) {
+        window.clearInterval(this.cooldownTimer);
+        this.cooldownTimer = null;
+      }
+    };
+
+    const startRateLimitCooldown = (seconds: number) => {
+      clearCooldown();
+      let remaining = Math.max(1, Math.ceil(seconds));
+      const renderTick = () => {
+        if (remaining <= 0) {
+          clearCooldown();
+          errEl.style.display = "none";
+          submitBtn.disabled = false;
+          submitBtn.textContent = this.controller.t("login.submit");
+          return;
+        }
+        errEl.textContent = this.controller.t("login.rateLimited", { seconds: remaining });
+        errEl.style.display = "block";
+        submitBtn.disabled = true;
+        submitBtn.textContent = `${this.controller.t("login.submit")} (${remaining}s)`;
+      };
+      renderTick();
+      this.cooldownTimer = window.setInterval(() => {
+        remaining -= 1;
+        renderTick();
+      }, 1000);
+    };
 
     form.addEventListener("submit", async (ev) => {
       ev.preventDefault();
+      clearCooldown();
       errEl.style.display = "none";
       const serverUrl = urlInput.value.trim();
       const username = userInput.value.trim();
       const password = passInput.value;
 
       if (!serverUrl || !username || !password) {
-        errEl.textContent = "请完整填写服务地址、用户名与主密码。";
+        errEl.textContent = this.controller.t("login.missingFields");
         errEl.style.display = "block";
         return;
       }
 
       submitBtn.disabled = true;
-      submitBtn.textContent = "正在验证主密码…";
+      submitBtn.textContent = this.controller.t("login.submitting");
       try {
         await this.controller.connectWithPassword(serverUrl, username, password);
         this.close();
         this.onSuccess();
       } catch (err) {
-        errEl.textContent = err instanceof Error ? err.message : "连接失败，请检查配置。";
+        if (err instanceof RateLimitError) {
+          startRateLimitCooldown(err.retryAfterSeconds);
+          return;
+        }
+        if (err instanceof ApiError && err.isRateLimited && err.retryAfterSeconds) {
+          startRateLimitCooldown(err.retryAfterSeconds);
+          return;
+        }
+        errEl.textContent = err instanceof Error ? err.message : this.controller.t("login.failed");
         errEl.style.display = "block";
-      } finally {
         submitBtn.disabled = false;
-        submitBtn.textContent = "验证并连接";
+        submitBtn.textContent = this.controller.t("login.submit");
       }
     });
   }
 
   onClose(): void {
+    if (this.cooldownTimer !== null) {
+      window.clearInterval(this.cooldownTimer);
+      this.cooldownTimer = null;
+    }
     this.contentEl.empty();
   }
 }

@@ -10,5 +10,6 @@ export * from './crypto.js';
 export * from './paths.js';
 export * from './vault-crypto.js';
 export * from './merge.js';
+export * from './i18n.js';
 export * from './pairing.js';
 export * from './types.js';

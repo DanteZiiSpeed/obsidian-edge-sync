@@ -6,6 +6,7 @@ import {
   loginWithMasterPassword,
   PairingExpiredError,
   PasswordCheckError,
+  RateLimitError,
   redeemPairingPayload,
 } from "../src/auth";
 import { generateQrMatrix, renderQrSvg } from "../src/qr";
@@ -52,7 +53,7 @@ describe("Auth, keyCheck interception, QR pairing & RealtimeClient", () => {
     expect(creds.vaultKeyB64).toBeTruthy();
   });
 
-  it("creates 3-minute pairing QR + deep link and redeems once on new device", async () => {
+  it("creates 5-minute HTTPS landing QR and redeems all 3 pairing formats (HTTPS, deep link, raw code)", async () => {
     const server = new MockEdgeSyncServer();
     const seeded = await server.seedUser("alice", "correct-horse-battery-staple");
 
@@ -68,25 +69,41 @@ describe("Auth, keyCheck interception, QR pairing & RealtimeClient", () => {
       vaultKeyB64: bytesToBase64Url(seeded.vaultKey),
     };
 
-    const pairing = await createDevicePairingSession(apiA, settingsA);
-    expect(pairing.deepLinkUrl.startsWith("obsidian://edge-sync-pair?payload=")).toBe(true);
-    expect(pairing.qrSvg).toContain("<svg");
-    expect(pairing.qrSvg).toContain("<path");
-    expect(pairing.expiresAt).toBeGreaterThan(Date.now());
+    // Format 1: Zero-knowledge HTTPS landing URL (`https://.../p/<code>#k=<vaultKey>&u=<username>`)
+    const pairing1 = await createDevicePairingSession(apiA, settingsA);
+    expect(pairing1.landingUrl.startsWith("https://sync.example.workers.dev/p/")).toBe(true);
+    expect(pairing1.landingUrl).toContain(`#k=${encodeURIComponent(settingsA.vaultKeyB64)}`);
+    expect(pairing1.landingUrl).toContain("&u=alice");
+    expect(pairing1.deepLinkUrl.startsWith("obsidian://edge-sync-pair?payload=")).toBe(true);
+    expect(pairing1.rawPairingCode.startsWith("edgesync1:")).toBe(true);
+    expect(pairing1.qrSvg).toContain("<svg");
+    expect(pairing1.qrSvg).toContain("<path");
+    expect(pairing1.expiresAt).toBeGreaterThan(Date.now() + 240_000);
 
-    // New device redeems deep link
     const apiB = new EdgeSyncApiClient({ serverUrl: "" }, server);
-    const credsB = await redeemPairingPayload(apiB, pairing.deepLinkUrl, "iphone");
-    expect(credsB.username).toBe("alice");
-    expect(credsB.vaultKeyB64).toBe(settingsA.vaultKeyB64);
+    const credsFromLanding = await redeemPairingPayload(apiB, pairing1.landingUrl, "iphone");
+    expect(credsFromLanding.username).toBe("alice");
+    expect(credsFromLanding.vaultKeyB64).toBe(settingsA.vaultKeyB64);
 
-    // Reusing the same one-time code fails immediately
-    await expect(redeemPairingPayload(apiB, pairing.deepLinkUrl, "ipad")).rejects.toThrow(
+    // Format 2: Obsidian deep link (`obsidian://edge-sync-pair?payload=...`)
+    const pairing2 = await createDevicePairingSession(apiA, settingsA);
+    const credsFromDeepLink = await redeemPairingPayload(apiB, pairing2.deepLinkUrl, "ipad");
+    expect(credsFromDeepLink.username).toBe("alice");
+    expect(credsFromDeepLink.vaultKeyB64).toBe(settingsA.vaultKeyB64);
+
+    // Format 3: Compact raw pairing code (`edgesync1:...`)
+    const pairing3 = await createDevicePairingSession(apiA, settingsA);
+    const credsFromRaw = await redeemPairingPayload(apiB, pairing3.rawPairingCode, "android");
+    expect(credsFromRaw.username).toBe("alice");
+    expect(credsFromRaw.vaultKeyB64).toBe(settingsA.vaultKeyB64);
+
+    // Reusing a consumed one-time code fails immediately
+    await expect(redeemPairingPayload(apiB, pairing1.landingUrl, "ipad")).rejects.toThrow(
       PairingExpiredError
     );
 
     // Failed pairing/login on an already-paired API client MUST NOT wipe its active token
-    await expect(redeemPairingPayload(apiA, pairing.deepLinkUrl, "mac")).rejects.toThrow(
+    await expect(redeemPairingPayload(apiA, pairing1.landingUrl, "mac")).rejects.toThrow(
       PairingExpiredError
     );
     await expect(
@@ -95,6 +112,54 @@ describe("Auth, keyCheck interception, QR pairing & RealtimeClient", () => {
     // Existing active session on apiA still works seamlessly without 401!
     const changes = await apiA.getChanges(0);
     expect(changes.currentRev).toBe(0);
+  });
+
+  it("propagates 429 RATE_LIMITED retryAfterSeconds on login and pairing exchange", async () => {
+    const server = new MockEdgeSyncServer();
+    const seeded = await server.seedUser("alice", "correct-horse-battery-staple");
+    const api = new EdgeSyncApiClient(
+      { serverUrl: "https://sync.example.workers.dev", token: seeded.token, deviceId: "dev-a" },
+      server
+    );
+    const settingsA = {
+      ...createDefaultSettings(false),
+      serverUrl: "https://sync.example.workers.dev",
+      username: "alice",
+      token: seeded.token,
+      vaultKeyB64: bytesToBase64Url(seeded.vaultKey),
+    };
+    const pairing = await createDevicePairingSession(api, settingsA);
+
+    // JSON body retryAfterSeconds
+    server.rateLimitRetryAfter = 120;
+    server.rateLimitHeaderOnly = false;
+    try {
+      await loginWithMasterPassword(
+        api,
+        "https://sync.example.workers.dev",
+        "alice",
+        "correct-horse-battery-staple",
+        "mac",
+        "en"
+      );
+      expect.unreachable("Expected RateLimitError");
+    } catch (err) {
+      expect(err).toBeInstanceOf(RateLimitError);
+      expect((err as RateLimitError).retryAfterSeconds).toBe(120);
+      expect((err as RateLimitError).message).toContain("120");
+    }
+
+    // Retry-After header fallback on pairing exchange
+    server.rateLimitRetryAfter = 45;
+    server.rateLimitHeaderOnly = true;
+    try {
+      await redeemPairingPayload(api, pairing.landingUrl, "iphone", "zh-CN");
+      expect.unreachable("Expected RateLimitError");
+    } catch (err) {
+      expect(err).toBeInstanceOf(RateLimitError);
+      expect((err as RateLimitError).retryAfterSeconds).toBe(45);
+      expect((err as RateLimitError).message).toContain("45");
+    }
   });
 
   it("generates valid spec-compliant QR matrix and SVG for pairing payloads", () => {

@@ -46,12 +46,16 @@ export const PWA_MANIFEST = {
   ],
 } as const;
 
-const OFFLINE_FALLBACK_HTML = `<!doctype html>
-<html lang="zh-CN">
+import { getTranslations, type ServerLocale } from './i18n';
+
+function buildOfflineFallbackHtml(locale: ServerLocale): string {
+  const t = getTranslations(locale);
+  return `<!doctype html>
+<html lang="${t.htmlLang}">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <title>离线 - Edge Sync</title>
+  <title>${t.offlineTitle}</title>
   <style>
     :root { --bg: #fafafa; --surface: #fff; --border: #e5e7eb; --text: #111827; --muted: #6b7280; --accent: #111827; --accent-fg: #fff; }
     @media (prefers-color-scheme: dark) { :root { --bg: #0c0d0f; --surface: #14161a; --border: #262932; --text: #f3f4f6; --muted: #9ca3af; --accent: #f3f4f6; --accent-fg: #111827; } }
@@ -60,20 +64,23 @@ const OFFLINE_FALLBACK_HTML = `<!doctype html>
     .card { width: min(380px, 100%); background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 24px; display: flex; flex-direction: column; gap: 12px; }
     h1 { margin: 0; font-size: 18px; }
     p { margin: 0; font-size: 13px; color: var(--muted); line-height: 1.5; }
-    button { align-self: flex-start; margin-top: 4px; padding: 9px 16px; min-height: 40px; border-radius: 7px; border: 1px solid var(--accent); background: var(--accent); color: var(--accent-fg); font-size: 13px; font-weight: 500; cursor: pointer; }
+    button { align-self: flex-start; margin-top: 4px; padding: 0 16px; height: 38px; border-radius: 7px; border: 1px solid var(--accent); background: var(--accent); color: var(--accent-fg); font-size: 13px; font-weight: 500; cursor: pointer; }
   </style>
 </head>
 <body>
   <main class="card">
-    <h1>当前处于离线状态</h1>
-    <p>无法连接到 Edge Sync 服务端。请检查网络连接后重试。</p>
-    <button type="button" onclick="window.location.reload()">重试</button>
+    <h1>${t.offlineHeading}</h1>
+    <p>${t.offlineSub}</p>
+    <button type="button" onclick="window.location.reload()">${t.retry}</button>
   </main>
 </body>
 </html>`;
+}
 
-export const PWA_SW_JS = `// Edge Sync Online-Only Service Worker (strictly Network-Only: zero HTML/API cache)
-const OFFLINE_HTML = ${JSON.stringify(OFFLINE_FALLBACK_HTML)};
+export function buildPwaSwJs(locale: ServerLocale = 'en'): string {
+  const offlineHtml = buildOfflineFallbackHtml(locale);
+  return `// Edge Sync Online-Only Service Worker (strictly Network-Only: zero HTML/API cache)
+const OFFLINE_HTML = ${JSON.stringify(offlineHtml)};
 
 self.addEventListener('install', () => {
   self.skipWaiting();
@@ -103,6 +110,9 @@ self.addEventListener('fetch', (event) => {
   );
 });
 `;
+}
+
+export const PWA_SW_JS = buildPwaSwJs('zh-CN');
 
 // ============================================================================
 // Pure TypeScript Valid RGBA PNG Encoder (zero external / Node dependencies)
@@ -365,8 +375,8 @@ export async function pwaIconPngResponse(size: number): Promise<Response> {
   });
 }
 
-export function pwaSwResponse(): Response {
-  return new Response(PWA_SW_JS, {
+export function pwaSwResponse(locale: ServerLocale = 'en'): Response {
+  return new Response(buildPwaSwJs(locale), {
     status: 200,
     headers: {
       'Content-Type': 'application/javascript; charset=utf-8',

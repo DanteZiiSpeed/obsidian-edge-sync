@@ -1,3 +1,5 @@
+import type { LanguageSetting } from "./i18n";
+
 export interface EdgeSyncSettings {
   serverUrl: string;
   username: string;
@@ -15,6 +17,8 @@ export interface EdgeSyncSettings {
   maxFileSizeMB: number;
   /** User-defined custom ignore patterns (paths, directory prefixes ending with /, or simple * globs). */
   customIgnorePaths: string[];
+  /** Interface language: "auto" follows Obsidian UI locale, or explicit SupportedLocale. */
+  language: LanguageSetting;
 }
 
 export interface LocalFileRecord {
@@ -114,6 +118,7 @@ export function createDefaultSettings(isMobile: boolean): EdgeSyncSettings {
     syncObsidianConfig: false,
     maxFileSizeMB: isMobile ? 5 : 20,
     customIgnorePaths: [],
+    language: "auto",
   };
 }
 

@@ -21,10 +21,13 @@ import {
   extractBearerToken,
   htmlResponse,
   jsonResponse,
+  makePreferenceCookie,
   makeSessionCookie,
   parseCookies,
   parseJsonBody,
 } from './http';
+import { detectRequestLocale, getTranslations, LANG_COOKIE_NAME } from './i18n';
+import { installPs1Response, installShResponse } from './install-scripts';
 import {
   pwaIconPngResponse,
   pwaIconSvgResponse,
@@ -37,6 +40,7 @@ import {
   renderAdminPage,
   renderBootstrapPage,
   renderInvitePage,
+  renderPairingLandingPage,
   renderPortalPage,
 } from './web-ui';
 
@@ -44,6 +48,7 @@ export { AuthDO, VaultDO };
 
 const AUTH_DO_NAME = 'global-auth';
 const ADMIN_COOKIE_NAME = 'edge_sync_admin';
+const LANG_COOKIE_MAX_AGE = 365 * 24 * 60 * 60;
 
 function getAuthStub(env: Env): DOStubLike {
   return env.AUTH_DO.get(env.AUTH_DO.idFromName(AUTH_DO_NAME));
@@ -51,6 +56,14 @@ function getAuthStub(env: Env): DOStubLike {
 
 function getVaultStub(env: Env, vaultId: string): DOStubLike {
   return env.VAULT_DO.get(env.VAULT_DO.idFromName(vaultId));
+}
+
+function extractClientIp(request: Request): string {
+  const cf = request.headers.get('CF-Connecting-IP')?.trim();
+  if (cf) return cf;
+  const xff = request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim();
+  if (xff) return xff;
+  return 'unknown';
 }
 
 async function verifyToken(
@@ -126,6 +139,21 @@ export async function handleRequest(
     return jsonResponse({ ok: true, service: 'obsidian-edge-sync' });
   }
 
+  // Desktop one-line installers
+  if (method === 'GET' && path === '/install.sh') {
+    return installShResponse();
+  }
+  if (method === 'GET' && path === '/install.ps1') {
+    return installPs1Response();
+  }
+
+  const cookies = parseCookies(request);
+  const { locale, fromQuery } = detectRequestLocale(request, cookies);
+  const secure = isSecureRequest(url);
+  const langHeaders: Record<string, string> = fromQuery
+    ? { 'Set-Cookie': makePreferenceCookie(LANG_COOKIE_NAME, locale, LANG_COOKIE_MAX_AGE, secure) }
+    : {};
+
   // Lightweight Online-Only PWA assets
   if (method === 'GET' && path === '/manifest.webmanifest') {
     return pwaManifestResponse();
@@ -143,30 +171,67 @@ export async function handleRequest(
     return pwaIconPngResponse(180);
   }
   if (method === 'GET' && path === '/sw.js') {
-    return pwaSwResponse();
+    return pwaSwResponse(locale);
   }
 
   const auth = getAuthStub(env);
-  const secure = isSecureRequest(url);
+  const clientIp = extractClientIp(request);
 
   // =========================================================================
-  // Embedded SSR Web UI Pages (zero frontend build step)
+  // Embedded SSR Web UI Pages (zero frontend build step, 4-language SSR i18n)
   // =========================================================================
   if (method === 'GET' && path === '/') {
     const statusRes = await auth.fetch('http://auth/status');
     const statusData = (await statusRes.json()) as ServerStatusResponse;
     if (!statusData.bootstrapped) {
-      return htmlResponse(renderBootstrapPage());
+      return htmlResponse(renderBootstrapPage(locale), 200, langHeaders);
     }
     const prefillUsername = url.searchParams.get('u')?.trim() ?? '';
-    return htmlResponse(renderPortalPage(prefillUsername));
+    return htmlResponse(renderPortalPage(prefillUsername, locale), 200, langHeaders);
+  }
+
+  // Zero-Knowledge QR Pairing Landing Page (/p/:code — #k= stays purely client-side!)
+  if (method === 'GET' && path.startsWith('/p/')) {
+    const code = decodeURIComponent(path.slice('/p/'.length)).trim();
+    const res = await auth.fetch(`http://auth/pairing/status/${encodeURIComponent(code)}`, {
+      headers: { 'X-Client-IP': clientIp },
+    });
+    const info = (await res.json()) as {
+      valid: boolean;
+      expired: boolean;
+      expiresAt?: number;
+    };
+    const officialMarket = env.OFFICIAL_PLUGIN_MARKET === 'true';
+    return htmlResponse(
+      renderPairingLandingPage({
+        code,
+        valid: info.valid,
+        expired: info.expired,
+        expiresAt: info.expiresAt,
+        origin: url.origin,
+        officialMarket,
+        locale,
+      }),
+      info.valid ? 200 : 410,
+      langHeaders,
+    );
   }
 
   if (method === 'GET' && path.startsWith('/invite/')) {
     const code = decodeURIComponent(path.slice('/invite/'.length)).trim();
-    const res = await auth.fetch(`http://auth/invite/${encodeURIComponent(code)}`);
+    const res = await auth.fetch(`http://auth/invite/${encodeURIComponent(code)}`, {
+      headers: { 'X-Client-IP': clientIp },
+    });
+    const t = getTranslations(locale);
+    if (res.status === 429) {
+      return htmlResponse(
+        renderInvitePage({ code, valid: false, reason: t.networkError, locale }),
+        429,
+        langHeaders,
+      );
+    }
     if (!res.ok) {
-      return htmlResponse(renderInvitePage({ code, valid: false, reason: '邀请码不存在' }), 404);
+      return htmlResponse(renderInvitePage({ code, valid: false, locale }), 404, langHeaders);
     }
     const info = (await res.json()) as {
       valid: boolean;
@@ -178,11 +243,11 @@ export async function handleRequest(
       targetUsername: string | null;
     };
     const reason = info.revoked
-      ? '该邀请链接已被管理员撤销'
+      ? t.statusRevoked
       : info.expired
-        ? '该邀请链接已过期'
+        ? t.statusExpired
         : info.exhausted
-          ? '该邀请链接可用名额已满'
+          ? t.statusExhausted
           : undefined;
     return htmlResponse(
       renderInvitePage({
@@ -192,8 +257,10 @@ export async function handleRequest(
         quotaBytes: info.quotaBytes,
         maxFileBytes: info.maxFileBytes,
         targetUsername: info.targetUsername,
+        locale,
       }),
       info.valid ? 200 : 410,
+      langHeaders,
     );
   }
 
@@ -219,7 +286,10 @@ export async function handleRequest(
         invites: invitesData.invites,
         totalUsedBytes: usersData.totalUsedBytes,
         origin: url.origin,
+        locale,
       }),
+      200,
+      langHeaders,
     );
   }
 
@@ -233,7 +303,7 @@ export async function handleRequest(
   if (method === 'POST' && path === '/api/bootstrap') {
     const res = await auth.fetch('http://auth/bootstrap', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-Client-IP': clientIp },
       body: await request.text(),
     });
     if (!res.ok) return res;
@@ -253,18 +323,22 @@ export async function handleRequest(
   }
 
   if (method === 'GET' && path === '/api/auth/salt') {
-    return auth.fetch(`http://auth/salt${url.search}`);
+    return auth.fetch(`http://auth/salt${url.search}`, {
+      headers: { 'X-Client-IP': clientIp },
+    });
   }
 
   if (method === 'GET' && path.startsWith('/api/auth/invite/')) {
     const code = encodeURIComponent(path.slice('/api/auth/invite/'.length));
-    return auth.fetch(`http://auth/invite/${code}`);
+    return auth.fetch(`http://auth/invite/${code}`, {
+      headers: { 'X-Client-IP': clientIp },
+    });
   }
 
   if (method === 'POST' && path === '/api/auth/register') {
     const res = await auth.fetch('http://auth/register', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-Client-IP': clientIp },
       body: await request.text(),
     });
     if (!res.ok) return res;
@@ -284,7 +358,7 @@ export async function handleRequest(
   if (method === 'POST' && path === '/api/auth/reinit') {
     const res = await auth.fetch('http://auth/reinit', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-Client-IP': clientIp },
       body: await request.text(),
     });
     if (!res.ok) return res;
@@ -304,7 +378,7 @@ export async function handleRequest(
   if (method === 'POST' && path === '/api/auth/login') {
     const res = await auth.fetch('http://auth/login', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-Client-IP': clientIp },
       body: await request.text(),
     });
     if (!res.ok) return res;
@@ -317,7 +391,7 @@ export async function handleRequest(
   }
 
   if (method === 'POST' && path === '/api/auth/logout') {
-    const token = extractBearerToken(request) ?? parseCookies(request)[ADMIN_COOKIE_NAME] ?? null;
+    const token = extractBearerToken(request) ?? cookies[ADMIN_COOKIE_NAME] ?? null;
     if (token) {
       await auth.fetch('http://auth/logout', {
         method: 'POST',
@@ -331,13 +405,13 @@ export async function handleRequest(
   }
 
   if (method === 'POST' && path === '/api/pairing/create') {
-    const token = extractBearerToken(request) ?? parseCookies(request)[ADMIN_COOKIE_NAME] ?? null;
+    const token = extractBearerToken(request) ?? cookies[ADMIN_COOKIE_NAME] ?? null;
     const verified = await verifyToken(env, token);
     if (!verified.ok) return verified.response;
     const body = (await parseJsonBody<{ deviceName?: string; encryptedPayload?: string }>(request)) ?? {};
     return auth.fetch('http://auth/pairing/create', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-Client-IP': clientIp },
       body: JSON.stringify({
         userId: verified.session.userId,
         deviceName: body.deviceName,
@@ -349,7 +423,7 @@ export async function handleRequest(
   if (method === 'POST' && path === '/api/pairing/exchange') {
     return auth.fetch('http://auth/pairing/exchange', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-Client-IP': clientIp },
       body: await request.text(),
     });
   }
@@ -478,7 +552,6 @@ export async function handleRequest(
       forwardHeaders.set('X-Device-Id', deviceId);
     }
 
-    // WebSocket Hibernation upgrade
     if (method === 'GET' && subPath === '/ws') {
       const wsUrl = new URL(`http://vault/ws${url.search}`);
       if (!wsUrl.searchParams.get('deviceId')) {

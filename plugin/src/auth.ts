@@ -1,17 +1,21 @@
 import {
   base64UrlToBytes,
   buildPairingDeepLink,
+  buildPairingLandingUrl,
   bytesToBase64Url,
-  decodePairingPayload,
   deriveMasterKeys,
+  encodePairingPayload,
   normalizeUsername,
+  parseAnyPairingInput,
   parsePairingDeepLink,
   unwrapVaultKey,
   verifyKeyCheck,
   type PairingPayload,
+  type SupportedLocale,
 } from "@edge-sync/protocol";
 import { ApiError, EdgeSyncApiClient } from "./api-client";
 import { normalizeServerUrl } from "./format";
+import { translate } from "./i18n";
 import { renderQrSvg } from "./qr";
 import type { EdgeSyncSettings } from "./types";
 import type { PairingSessionResult } from "./ui/controller";
@@ -27,6 +31,16 @@ export class PairingExpiredError extends Error {
   constructor(message = "配对码已过期或已失效，请重新生成") {
     super(message);
     this.name = "PairingExpiredError";
+  }
+}
+
+export class RateLimitError extends Error {
+  readonly retryAfterSeconds: number;
+
+  constructor(retryAfterSeconds: number, message?: string) {
+    super(message || `请求过于频繁，请等待 ${retryAfterSeconds} 秒后再试。`);
+    this.name = "RateLimitError";
+    this.retryAfterSeconds = Math.max(1, Math.ceil(retryAfterSeconds));
   }
 }
 
@@ -54,13 +68,24 @@ export async function loginWithMasterPassword(
   rawServerUrl: string,
   rawUsername: string,
   masterPassword: string,
-  deviceName: string
+  deviceName: string,
+  locale: SupportedLocale = "zh-CN"
 ): Promise<AuthSessionCredentials> {
   const serverUrl = normalizeServerUrl(rawServerUrl);
   const username = normalizeUsername(rawUsername);
   const authApi = api.cloneForEndpoint(serverUrl);
 
-  const saltResp = await authApi.getAuthSalt(username);
+  let saltResp;
+  try {
+    saltResp = await authApi.getAuthSalt(username);
+  } catch (err) {
+    if (err instanceof ApiError && err.isRateLimited) {
+      const sec = err.retryAfterSeconds ?? 30;
+      throw new RateLimitError(sec, translate(locale, "login.rateLimited", { seconds: sec }));
+    }
+    throw err;
+  }
+
   const derived = await deriveMasterKeys({
     username,
     masterPassword,
@@ -75,8 +100,12 @@ export async function loginWithMasterPassword(
       deviceName,
     });
   } catch (err) {
+    if (err instanceof ApiError && err.isRateLimited) {
+      const sec = err.retryAfterSeconds ?? 30;
+      throw new RateLimitError(sec, translate(locale, "login.rateLimited", { seconds: sec }));
+    }
     if (err instanceof ApiError && (err.status === 401 || err.code === "UNAUTHORIZED")) {
-      throw new PasswordCheckError("用户名或主密码不正确，请核对后重试。");
+      throw new PasswordCheckError(translate(locale, "error.passwordInvalid"));
     }
     throw err;
   }
@@ -97,7 +126,7 @@ export async function loginWithMasterPassword(
   }
 
   if (!valid) {
-    throw new PasswordCheckError("主密码校验失败（keyCheck 不匹配），已拦截解密以防出现乱码。");
+    throw new PasswordCheckError(translate(locale, "error.keyCheckMismatch"));
   }
 
   return {
@@ -116,9 +145,9 @@ export async function loginWithMasterPassword(
 }
 
 /**
- * Generates a 3-minute ephemeral pairing code + local QR code on an already-paired device.
- * `vaultKey` is embedded ONLY in the local QR / deep link transferred directly between user's devices,
- * never uploaded in plaintext to the server.
+ * Generates a 5-minute ephemeral pairing session on an already-paired device.
+ * QR code encodes the zero-knowledge HTTPS landing URL (`${serverUrl}/p/${code}#k=${vaultKey}&u=${username}`),
+ * keeping `#k=` strictly in the browser hash fragment (never transmitted to the server).
  */
 export async function createDevicePairingSession(
   api: EdgeSyncApiClient,
@@ -128,49 +157,58 @@ export async function createDevicePairingSession(
     deviceName: settings.deviceName,
   });
 
+  const serverUrl = normalizeServerUrl(settings.serverUrl);
   const payload: Omit<PairingPayload, "version"> = {
-    serverUrl: normalizeServerUrl(settings.serverUrl),
+    serverUrl,
     pairingCode: res.pairingCode,
     username: settings.username,
     vaultKey: settings.vaultKeyB64,
     expiresAt: res.expiresAt,
   };
 
+  const landingUrl = buildPairingLandingUrl({
+    serverUrl,
+    pairingCode: res.pairingCode,
+    vaultKey: settings.vaultKeyB64,
+    username: settings.username || undefined,
+  });
   const deepLinkUrl = buildPairingDeepLink(payload);
-  const qrSvg = renderQrSvg(deepLinkUrl);
+  const rawPairingCode = encodePairingPayload(payload);
+  const qrSvg = renderQrSvg(landingUrl);
 
   return {
     pairingCode: res.pairingCode,
+    landingUrl,
     deepLinkUrl,
+    rawPairingCode,
     qrSvg,
     expiresAt: res.expiresAt,
   };
 }
 
 /**
- * Redeems a pairing payload from:
- * - Obsidian protocol handler params (`obsidian://edge-sync-pair?...`)
- * - Compact `edgesync1:...` string
- * - Raw JSON payload
+ * Redeems a pairing payload from any supported format:
+ * - Zero-knowledge HTTPS landing URL (`https://.../p/<code>#k=<vaultKey>&u=<username>`)
+ * - Obsidian deep link (`obsidian://edge-sync-pair?payload=...`) or handler params map
+ * - Compact raw pairing code (`edgesync1:...`)
  */
 export async function redeemPairingPayload(
   api: EdgeSyncApiClient,
   input: string | Record<string, string | undefined>,
-  deviceName: string
+  deviceName: string,
+  locale: SupportedLocale = "zh-CN"
 ): Promise<AuthSessionCredentials> {
   const payload =
     typeof input === "string"
-      ? decodePairingPayload(input)
+      ? parseAnyPairingInput(input)
       : parsePairingDeepLink(input);
 
   if (payload.expiresAt !== undefined && Date.now() > payload.expiresAt) {
-    throw new PairingExpiredError();
+    throw new PairingExpiredError(translate(locale, "error.pairingExpired"));
   }
 
   if (!payload.vaultKey) {
-    throw new PasswordCheckError(
-      "该配对码未携带加密密钥，请改用「站点 + 用户名 + 主密码」方式登录。"
-    );
+    throw new PasswordCheckError(translate(locale, "error.pairingMissingKey"));
   }
 
   const vaultKeyBytes = base64UrlToBytes(payload.vaultKey);
@@ -184,11 +222,15 @@ export async function redeemPairingPayload(
       deviceName,
     });
   } catch (err) {
+    if (err instanceof ApiError && err.isRateLimited) {
+      const sec = err.retryAfterSeconds ?? 30;
+      throw new RateLimitError(sec, translate(locale, "error.rateLimited", { seconds: sec }));
+    }
     if (
       err instanceof ApiError &&
-      (err.code === "PAIRING_EXPIRED" || err.code === "PAIRING_INVALID" || err.status === 404)
+      (err.code === "PAIRING_EXPIRED" || err.code === "PAIRING_INVALID" || err.status === 404 || err.status === 410)
     ) {
-      throw new PairingExpiredError("配对码无效或已超过 3 分钟有效期，请重新生成。");
+      throw new PairingExpiredError(translate(locale, "error.pairingInvalid"));
     }
     throw err;
   }
@@ -196,7 +238,7 @@ export async function redeemPairingPayload(
   // Strictly verify vaultKey against server's stored keyCheck before touching local files
   const keyValid = await verifyKeyCheck(vaultKeyBytes, exchanged.keyCheck);
   if (!keyValid) {
-    throw new PasswordCheckError("配对密钥校验失败（keyCheck 不匹配），已拒绝连接。");
+    throw new PasswordCheckError(translate(locale, "error.pairingKeyMismatch"));
   }
 
   return {

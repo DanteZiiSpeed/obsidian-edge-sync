@@ -74,18 +74,25 @@ export class ApiError extends Error {
   readonly status: number;
   readonly code: ApiErrorCode | "NETWORK_ERROR";
   readonly details?: Record<string, unknown>;
+  readonly retryAfterSeconds?: number;
 
   constructor(
     status: number,
     code: ApiErrorCode | "NETWORK_ERROR",
     message: string,
-    details?: Record<string, unknown>
+    details?: Record<string, unknown>,
+    retryAfterSeconds?: number
   ) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
     this.details = details;
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
+
+  get isRateLimited(): boolean {
+    return this.status === 429 || this.code === "RATE_LIMITED";
   }
 
   get isAuthRevoked(): boolean {
@@ -201,6 +208,26 @@ export class EdgeSyncApiClient {
     return JSON.parse(resp.text) as T;
   }
 
+  private parseRetryAfter(
+    headers: Record<string, string>,
+    bodyRetryAfter?: unknown,
+    details?: Record<string, unknown>
+  ): number | undefined {
+    if (typeof bodyRetryAfter === "number" && Number.isFinite(bodyRetryAfter) && bodyRetryAfter > 0) {
+      return Math.ceil(bodyRetryAfter);
+    }
+    if (details && typeof details.retryAfterSeconds === "number" && Number.isFinite(details.retryAfterSeconds) && details.retryAfterSeconds > 0) {
+      return Math.ceil(details.retryAfterSeconds);
+    }
+    for (const [k, v] of Object.entries(headers)) {
+      if (k.toLowerCase() === "retry-after") {
+        const parsed = Number.parseInt(v.trim(), 10);
+        if (Number.isFinite(parsed) && parsed > 0) return parsed;
+      }
+    }
+    return undefined;
+  }
+
   private toApiError(resp: HttpResponseData): ApiError {
     let payload: unknown = resp.json;
     if (payload === undefined && resp.text) {
@@ -212,14 +239,30 @@ export class EdgeSyncApiClient {
     }
 
     if (isApiErrorResponse(payload)) {
+      const retryAfter = this.parseRetryAfter(
+        resp.headers,
+        (payload.error as { retryAfterSeconds?: unknown }).retryAfterSeconds,
+        payload.error.details
+      );
       return new ApiError(
         resp.status,
         payload.error.code,
         payload.error.message,
-        payload.error.details
+        payload.error.details,
+        retryAfter
       );
     }
 
+    if (resp.status === 429) {
+      const retryAfter = this.parseRetryAfter(resp.headers);
+      return new ApiError(
+        429,
+        "RATE_LIMITED",
+        retryAfter ? `请求过于频繁，请等待 ${retryAfter} 秒后再试` : "请求过于频繁，请稍后再试",
+        undefined,
+        retryAfter
+      );
+    }
     if (resp.status === 401) {
       return new ApiError(401, "AUTH_REVOKED", "会话已失效或账号已被重置");
     }

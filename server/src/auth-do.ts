@@ -6,6 +6,10 @@ import {
   PAIRING_TTL_MS,
   PAIRING_TTL_SECONDS,
   PROTOCOL_VERSION,
+  base64UrlToBytes,
+  bytesToBase64Url,
+  hmacSha256Bytes,
+  utf8ToBytes,
   type AdminCreateInviteRequest,
   type AdminListInvitesResponse,
   type AdminListUsersResponse,
@@ -105,11 +109,32 @@ interface PairingRow extends Record<string, unknown> {
   created_at: number;
 }
 
+interface RateLimitRow extends Record<string, unknown> {
+  key: string;
+  count: number;
+  window_start: number;
+  locked_until: number;
+}
+
+interface MetaRow extends Record<string, unknown> {
+  key: string;
+  value: string;
+}
+
 const USERNAME_RE = /^[a-z0-9][a-z0-9._-]{1,31}$/;
 const MIN_QUOTA_BYTES = 1024;
 const MAX_QUOTA_BYTES = 5 * 1024 * 1024 * 1024; // 5 GiB
 const MIN_MAX_FILE_BYTES = 1024;
 const MAX_SINGLE_FILE_BYTES = 100 * 1024 * 1024; // 100 MiB
+
+// Anti-brute-force rate limit parameters
+const LOGIN_FREE_ATTEMPTS = 5;
+const LOGIN_COOLDOWN_SCHEDULE_SECONDS = [30, 120, 300, 900] as const; // max 15m
+const LOGIN_FAILURE_DECAY_MS = 60 * 60 * 1000; // 1 hour inactivity decay
+const SALT_IP_MAX_PER_MIN = 20;
+const INVITE_IP_MAX_PER_MIN = 15;
+const PAIRING_IP_MAX_PER_MIN = 15;
+const RATE_WINDOW_MS = 60 * 1000;
 
 function validateQuotaBounds(quotaBytes: number, maxFileBytes: number): string | null {
   if (!Number.isFinite(quotaBytes) || quotaBytes < MIN_QUOTA_BYTES || quotaBytes > MAX_QUOTA_BYTES) {
@@ -126,6 +151,16 @@ function validateQuotaBounds(quotaBytes: number, maxFileBytes: number): string |
     return '单文件上限不能超过个人空间配额';
   }
   return null;
+}
+
+function getClientIp(request: Request): string {
+  const internalIp = request.headers.get('X-Client-IP')?.trim();
+  if (internalIp) return internalIp;
+  const cf = request.headers.get('CF-Connecting-IP')?.trim();
+  if (cf) return cf;
+  const xff = request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim();
+  if (xff) return xff;
+  return 'unknown';
 }
 
 export class AuthDO {
@@ -200,9 +235,168 @@ export class AuthDO {
         created_at INTEGER NOT NULL
       )
     `);
+    sql.exec(`
+      CREATE TABLE IF NOT EXISTS meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      )
+    `);
+    sql.exec(`
+      CREATE TABLE IF NOT EXISTS rate_limits (
+        key TEXT PRIMARY KEY,
+        count INTEGER NOT NULL,
+        window_start INTEGER NOT NULL,
+        locked_until INTEGER NOT NULL DEFAULT 0
+      )
+    `);
     sql.exec(`CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)`);
     sql.exec(`CREATE INDEX IF NOT EXISTS idx_pairing_expires ON pairing_sessions(expires_at)`);
     this.initialized = true;
+  }
+
+  private getOrCreateFakeSaltSecret(): string {
+    const rows = this.state.storage.sql
+      .exec<MetaRow>("SELECT value FROM meta WHERE key = 'fake_salt_secret'")
+      .toArray();
+    if (rows.length > 0 && rows[0].value) {
+      return rows[0].value;
+    }
+    const secret = randomBase64Url(32);
+    this.state.storage.sql.exec(
+      "INSERT OR IGNORE INTO meta (key, value) VALUES ('fake_salt_secret', ?)",
+      secret,
+    );
+    const saved = this.state.storage.sql
+      .exec<MetaRow>("SELECT value FROM meta WHERE key = 'fake_salt_secret'")
+      .toArray();
+    return saved[0]?.value ?? secret;
+  }
+
+  /**
+   * Computes a deterministic 16-byte base64url fake salt indistinguishable from real per-user salts,
+   * preventing username enumeration via /api/auth/salt.
+   */
+  private async computeFakeSalt(username: string): Promise<string> {
+    const secretB64 = this.getOrCreateFakeSaltSecret();
+    const keyBytes = base64UrlToBytes(secretB64);
+    const mac = await hmacSha256Bytes(keyBytes, utf8ToBytes(`edge-sync:fake-salt:v1:${username}`));
+    return bytesToBase64Url(mac.subarray(0, 16));
+  }
+
+  /**
+   * Fixed/sliding 60-second window IP rate limiter stored in SQLite `rate_limits`.
+   * Returns `retryAfterSeconds` if limit exceeded, otherwise `null`.
+   */
+  private checkWindowRateLimit(
+    key: string,
+    maxRequests: number,
+    windowMs: number,
+    now: number,
+  ): number | null {
+    const rows = this.state.storage.sql
+      .exec<RateLimitRow>('SELECT * FROM rate_limits WHERE key = ?', key)
+      .toArray();
+    if (rows.length === 0) {
+      this.state.storage.sql.exec(
+        'INSERT INTO rate_limits (key, count, window_start, locked_until) VALUES (?, 1, ?, 0)',
+        key,
+        now,
+      );
+      return null;
+    }
+    const row = rows[0];
+    const windowStart = Number(row.window_start);
+    const count = Number(row.count);
+    if (now - windowStart >= windowMs) {
+      this.state.storage.sql.exec(
+        'UPDATE rate_limits SET count = 1, window_start = ?, locked_until = 0 WHERE key = ?',
+        now,
+        key,
+      );
+      return null;
+    }
+    if (count >= maxRequests) {
+      const remainingMs = Math.max(1000, windowStart + windowMs - now);
+      return Math.ceil(remainingMs / 1000);
+    }
+    this.state.storage.sql.exec(
+      'UPDATE rate_limits SET count = count + 1 WHERE key = ?',
+      key,
+    );
+    return null;
+  }
+
+  /**
+   * Checks dual-dimension login lockout (IP + username).
+   */
+  private checkLoginLockout(ip: string, username: string, now: number): number | null {
+    const keys = [`login:ip:${ip}`, `login:user:${username}`];
+    let maxWaitMs = 0;
+    for (const key of keys) {
+      const rows = this.state.storage.sql
+        .exec<RateLimitRow>('SELECT * FROM rate_limits WHERE key = ?', key)
+        .toArray();
+      if (rows.length === 0) continue;
+      const lockedUntil = Number(rows[0].locked_until);
+      if (lockedUntil > now) {
+        maxWaitMs = Math.max(maxWaitMs, lockedUntil - now);
+      }
+    }
+    return maxWaitMs > 0 ? Math.max(1, Math.ceil(maxWaitMs / 1000)) : null;
+  }
+
+  /**
+   * Records a failed login attempt across both IP and username dimensions.
+   * Attempts 1..5: no cooldown (0s). Attempt 6+: exponential 30s -> 120s -> 300s -> 900s (15m cap).
+   */
+  private recordLoginFailure(ip: string, username: string, now: number): number {
+    const keys = [`login:ip:${ip}`, `login:user:${username}`];
+    let maxCooldownSec = 0;
+
+    for (const key of keys) {
+      const rows = this.state.storage.sql
+        .exec<RateLimitRow>('SELECT * FROM rate_limits WHERE key = ?', key)
+        .toArray();
+      let nextCount = 1;
+      if (rows.length > 0) {
+        const row = rows[0];
+        const expiredDecay =
+          now - Number(row.window_start) > LOGIN_FAILURE_DECAY_MS &&
+          Number(row.locked_until) <= now;
+        nextCount = expiredDecay ? 1 : Number(row.count) + 1;
+      }
+
+      let cooldownSec = 0;
+      if (nextCount > LOGIN_FREE_ATTEMPTS) {
+        const idx = Math.min(
+          nextCount - LOGIN_FREE_ATTEMPTS - 1,
+          LOGIN_COOLDOWN_SCHEDULE_SECONDS.length - 1,
+        );
+        cooldownSec = LOGIN_COOLDOWN_SCHEDULE_SECONDS[idx];
+      }
+      const lockedUntil = cooldownSec > 0 ? now + cooldownSec * 1000 : 0;
+
+      this.state.storage.sql.exec(
+        `INSERT INTO rate_limits (key, count, window_start, locked_until)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET
+           count = excluded.count,
+           window_start = excluded.window_start,
+           locked_until = excluded.locked_until`,
+        key,
+        nextCount,
+        now,
+        lockedUntil,
+      );
+      maxCooldownSec = Math.max(maxCooldownSec, cooldownSec);
+    }
+
+    return maxCooldownSec;
+  }
+
+  private clearLoginFailures(ip: string, username: string): void {
+    this.state.storage.sql.exec('DELETE FROM rate_limits WHERE key = ?', `login:ip:${ip}`);
+    this.state.storage.sql.exec('DELETE FROM rate_limits WHERE key = ?', `login:user:${username}`);
   }
 
   private hasAdmin(): boolean {
@@ -295,6 +489,7 @@ export class AuthDO {
     const path = url.pathname;
     const method = request.method.toUpperCase();
     const now = Date.now();
+    const clientIp = getClientIp(request);
 
     try {
       // GET /status
@@ -387,8 +582,23 @@ export class AuthDO {
         return jsonResponse(res, 201);
       }
 
-      // GET /salt?username=<username>
+      // GET /salt?username=<username> (IP rate-limited + deterministic fake salt anti-enumeration)
       if (method === 'GET' && path === '/salt') {
+        const retryAfter = this.checkWindowRateLimit(
+          `rl:salt:ip:${clientIp}`,
+          SALT_IP_MAX_PER_MIN,
+          RATE_WINDOW_MS,
+          now,
+        );
+        if (retryAfter !== null) {
+          return errorResponse(
+            429,
+            'RATE_LIMITED',
+            `请求过于频繁，请 ${retryAfter} 秒后重试`,
+            undefined,
+            retryAfter,
+          );
+        }
         const rawUser = url.searchParams.get('username');
         const username = rawUser ? tryNormalizeUsername(rawUser) : null;
         if (!username) {
@@ -396,7 +606,9 @@ export class AuthDO {
         }
         const user = this.getUserByUsername(username);
         if (!user || user.status !== 'active') {
-          return errorResponse(404, 'NOT_FOUND', '用户不存在或槽位已重置');
+          const fakeSalt = await this.computeFakeSalt(username);
+          const res: AuthSaltResponse = { username, salt: fakeSalt };
+          return jsonResponse(res);
         }
         const res: AuthSaltResponse = {
           username: user.username,
@@ -405,8 +617,23 @@ export class AuthDO {
         return jsonResponse(res);
       }
 
-      // GET /invite/:code (inspect invite status)
+      // GET /invite/:code (IP rate-limited 15/min)
       if (method === 'GET' && path.startsWith('/invite/')) {
+        const retryAfter = this.checkWindowRateLimit(
+          `rl:invite:ip:${clientIp}`,
+          INVITE_IP_MAX_PER_MIN,
+          RATE_WINDOW_MS,
+          now,
+        );
+        if (retryAfter !== null) {
+          return errorResponse(
+            429,
+            'RATE_LIMITED',
+            `请求过于频繁，请 ${retryAfter} 秒后重试`,
+            undefined,
+            retryAfter,
+          );
+        }
         const code = decodeURIComponent(path.slice('/invite/'.length)).trim();
         const rows = this.state.storage.sql
           .exec<InviteRow>('SELECT * FROM invites WHERE code = ?', code)
@@ -620,7 +847,7 @@ export class AuthDO {
         return jsonResponse(res, 200);
       }
 
-      // POST /login
+      // POST /login (dual-dimension IP + username exponential backoff, uniform 401 anti-enumeration)
       if (method === 'POST' && path === '/login') {
         const body = await parseJsonBody<
           Partial<LoginRequest> & { password?: string }
@@ -632,28 +859,44 @@ export class AuthDO {
         if (!username) {
           return errorResponse(400, 'BAD_REQUEST', '用户名格式错误');
         }
-        const user = this.getUserByUsername(username);
-        if (!user) {
-          return errorResponse(401, 'UNAUTHORIZED', '用户名或主密码错误');
-        }
-        if (user.status !== 'active') {
+
+        const lockedSec = this.checkLoginLockout(clientIp, username, now);
+        if (lockedSec !== null) {
           return errorResponse(
-            401,
-            'AUTH_REVOKED',
-            '该账号槽位已被管理员重置，请重新初始化后同步',
+            429,
+            'RATE_LIMITED',
+            `登录尝试过多，请 ${lockedSec} 秒后重试`,
+            undefined,
+            lockedSec,
           );
         }
 
+        const user = this.getUserByUsername(username);
         let valid = false;
-        if (user.auth_mode === 'pbkdf2' && typeof body.password === 'string') {
-          valid = await verifyPasswordPBKDF2(body.password, user.auth_salt, user.auth_hash);
-        } else if (typeof body.authSecret === 'string' && body.authSecret.length > 0) {
-          valid = await verifyAuthSecretHash(body.authSecret, user.auth_salt, user.auth_hash);
+        if (user && user.status === 'active') {
+          if (user.auth_mode === 'pbkdf2' && typeof body.password === 'string') {
+            valid = await verifyPasswordPBKDF2(body.password, user.auth_salt, user.auth_hash);
+          } else if (typeof body.authSecret === 'string' && body.authSecret.length > 0) {
+            valid = await verifyAuthSecretHash(body.authSecret, user.auth_salt, user.auth_hash);
+          }
         }
-        if (!valid) {
+
+        if (!user || !valid) {
+          const cooldownSec = this.recordLoginFailure(clientIp, username, now);
+          if (cooldownSec > 0) {
+            return errorResponse(
+              429,
+              'RATE_LIMITED',
+              `登录尝试过多，请 ${cooldownSec} 秒后重试`,
+              undefined,
+              cooldownSec,
+            );
+          }
           return errorResponse(401, 'UNAUTHORIZED', '用户名或主密码错误');
         }
 
+        // Login succeeded -> clear failure counters immediately
+        this.clearLoginFailures(clientIp, username);
         this.state.storage.sql.exec('UPDATE users SET last_active_at = ? WHERE id = ?', now, user.id);
         const refreshed = this.getUserById(user.id)!;
         const session = await this.issueSession({
@@ -724,7 +967,27 @@ export class AuthDO {
         return jsonResponse(verified);
       }
 
-      // POST /pairing/create (3-minute one-time short code)
+      // GET /pairing/status/:code (read-only status for zero-knowledge /p/:code landing page)
+      if (method === 'GET' && path.startsWith('/pairing/status/')) {
+        const code = decodeURIComponent(path.slice('/pairing/status/'.length)).trim().toUpperCase();
+        const rows = this.state.storage.sql
+          .exec<PairingRow>('SELECT * FROM pairing_sessions WHERE code = ?', code)
+          .toArray();
+        if (rows.length === 0) {
+          return jsonResponse({ valid: false, expired: false });
+        }
+        const row = rows[0];
+        const expiresAt = Number(row.expires_at);
+        const expired = expiresAt < now;
+        const consumed = Number(row.consumed) === 1;
+        return jsonResponse({
+          valid: !expired && !consumed,
+          expired,
+          expiresAt,
+        });
+      }
+
+      // POST /pairing/create (5-minute one-time short code)
       if (method === 'POST' && path === '/pairing/create') {
         const body = await parseJsonBody<CreatePairingRequest & { userId?: string }>(request);
         if (!body?.userId) {
@@ -734,7 +997,6 @@ export class AuthDO {
         if (!user || user.status !== 'active') {
           return errorResponse(401, 'AUTH_REVOKED', '用户状态无效');
         }
-        // Clean up expired or consumed pairing codes
         this.state.storage.sql.exec(
           'DELETE FROM pairing_sessions WHERE expires_at < ? OR consumed = 1',
           now,
@@ -760,8 +1022,23 @@ export class AuthDO {
         return jsonResponse(res, 201);
       }
 
-      // POST /pairing/exchange (single-use redemption -> destroys code immediately)
+      // POST /pairing/exchange (IP rate-limited 15/min, single-use redemption -> destroys code)
       if (method === 'POST' && path === '/pairing/exchange') {
+        const retryAfter = this.checkWindowRateLimit(
+          `rl:pair:ip:${clientIp}`,
+          PAIRING_IP_MAX_PER_MIN,
+          RATE_WINDOW_MS,
+          now,
+        );
+        if (retryAfter !== null) {
+          return errorResponse(
+            429,
+            'RATE_LIMITED',
+            `配对请求过于频繁，请 ${retryAfter} 秒后重试`,
+            undefined,
+            retryAfter,
+          );
+        }
         const body = await parseJsonBody<Partial<ExchangePairingRequest>>(request);
         if (!body?.pairingCode) {
           return errorResponse(400, 'BAD_REQUEST', '请提供配对短码');
@@ -774,13 +1051,12 @@ export class AuthDO {
           return errorResponse(404, 'PAIRING_INVALID', '配对码无效或已被使用');
         }
         const row = rows[0];
-        // Always delete immediately on attempt if expired or valid (strictly one-time)
         this.state.storage.sql.exec('DELETE FROM pairing_sessions WHERE code = ?', code);
         if (Number(row.consumed) === 1) {
           return errorResponse(410, 'PAIRING_INVALID', '配对码已被使用，请重新生成');
         }
         if (Number(row.expires_at) < now) {
-          return errorResponse(410, 'PAIRING_EXPIRED', '配对码已超过 3 分钟有效期，请重新生成');
+          return errorResponse(410, 'PAIRING_EXPIRED', '配对码已超过 5 分钟有效期，请重新生成');
         }
 
         const user = this.getUserById(row.user_id);
@@ -954,6 +1230,7 @@ export class AuthDO {
         if (boundsErr) {
           return errorResponse(400, 'BAD_REQUEST', boundsErr);
         }
+
         const code = randomShortCode(10);
         const expiresAt = now + expiresInDays * 24 * 60 * 60 * 1000;
         this.state.storage.sql.exec(
@@ -986,7 +1263,7 @@ export class AuthDO {
         return jsonResponse({ deletedCount: Number(result.rowsWritten ?? 0) });
       }
 
-      // DELETE /admin/invites/:code (physical deletion — leaves no revoked corpse rows)
+      // DELETE /admin/invites/:code (physical deletion)
       if (method === 'DELETE' && path.startsWith('/admin/invites/')) {
         const code = decodeURIComponent(path.slice('/admin/invites/'.length));
         this.state.storage.sql.exec('DELETE FROM invites WHERE code = ?', code);

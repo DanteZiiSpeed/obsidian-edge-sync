@@ -155,6 +155,8 @@ export class MockEdgeSyncServer implements HttpTransport {
   maxFileBytes = 20 * 1024 * 1024;
   revokedAll = false;
   tamperKeyCheck: string | null = null;
+  rateLimitRetryAfter: number | null = null;
+  rateLimitHeaderOnly = false;
 
   chunkPutCalls = 0;
   batchCalls = 0;
@@ -208,8 +210,29 @@ export class MockEdgeSyncServer implements HttpTransport {
     };
   }
 
-  private errorResp(status: number, code: string, message: string): HttpResponseData {
-    return this.jsonResp(status, { error: { code, message } });
+  private errorResp(
+    status: number,
+    code: string,
+    message: string,
+    extra?: { retryAfterSeconds?: number; headers?: Record<string, string> }
+  ): HttpResponseData {
+    const body = {
+      error: {
+        code,
+        message,
+        ...(extra?.retryAfterSeconds !== undefined
+          ? { retryAfterSeconds: extra.retryAfterSeconds }
+          : {}),
+      },
+    };
+    const text = JSON.stringify(body);
+    return {
+      status,
+      headers: { "content-type": "application/json", ...(extra?.headers ?? {}) },
+      text,
+      arrayBuffer: new TextEncoder().encode(text).buffer as ArrayBuffer,
+      json: body,
+    };
   }
 
   private authenticate(headers?: Record<string, string>): MockUser | null {
@@ -238,6 +261,13 @@ export class MockEdgeSyncServer implements HttpTransport {
 
     // POST /api/auth/login
     if (method === "POST" && path === "/api/auth/login") {
+      if (this.rateLimitRetryAfter !== null) {
+        const sec = this.rateLimitRetryAfter;
+        return this.errorResp(429, "RATE_LIMITED", `请求过于频繁，请等待 ${sec} 秒`, {
+          retryAfterSeconds: this.rateLimitHeaderOnly ? undefined : sec,
+          headers: { "Retry-After": String(sec) },
+        });
+      }
       const body = JSON.parse(options.body as string) as LoginRequest;
       const user = this.users.get(body.username.toLowerCase());
       if (!user) return this.errorResp(401, "UNAUTHORIZED", "用户名或密码错误");
@@ -271,18 +301,25 @@ export class MockEdgeSyncServer implements HttpTransport {
       const user = this.authenticate(options.headers);
       if (!user) return this.errorResp(401, "AUTH_REVOKED", "会话已失效");
       const code = `PAIR${++this.pairingSeq}`;
-      const expiresAt = Date.now() + 180_000;
+      const expiresAt = Date.now() + 300_000;
       this.pairings.set(code, { username: user.username, expiresAt });
       const resp: CreatePairingResponse = {
         pairingCode: code,
         expiresAt,
-        ttlSeconds: 180,
+        ttlSeconds: 300,
       };
       return this.jsonResp(201, resp);
     }
 
     // POST /api/pairing/exchange
     if (method === "POST" && path === "/api/pairing/exchange") {
+      if (this.rateLimitRetryAfter !== null) {
+        const sec = this.rateLimitRetryAfter;
+        return this.errorResp(429, "RATE_LIMITED", `请求过于频繁，请等待 ${sec} 秒`, {
+          retryAfterSeconds: this.rateLimitHeaderOnly ? undefined : sec,
+          headers: { "Retry-After": String(sec) },
+        });
+      }
       const body = JSON.parse(options.body as string) as ExchangePairingRequest;
       const entry = this.pairings.get(body.pairingCode);
       if (!entry) return this.errorResp(404, "PAIRING_INVALID", "配对码无效或已使用");

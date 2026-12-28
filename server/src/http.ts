@@ -28,15 +28,21 @@ export function errorResponse(
   code: ApiErrorCode,
   message: string,
   details?: Record<string, unknown>,
+  retryAfterSeconds?: number,
 ): Response {
   const payload: ApiErrorResponse = {
     error: {
       code,
       message,
       ...(details ? { details } : {}),
-    },
+      ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
+    } as ApiErrorResponse['error'],
   };
-  return jsonResponse(payload, status);
+  const extraHeaders: Record<string, string> = {};
+  if (retryAfterSeconds !== undefined) {
+    extraHeaders['Retry-After'] = String(Math.max(1, Math.ceil(retryAfterSeconds)));
+  }
+  return jsonResponse(payload, status, extraHeaders);
 }
 
 export function htmlResponse(
@@ -99,6 +105,22 @@ export function makeSessionCookie(
     'Path=/',
     'HttpOnly',
     'SameSite=Strict',
+    `Max-Age=${maxAgeSeconds}`,
+  ];
+  if (secure) parts.push('Secure');
+  return parts.join('; ');
+}
+
+export function makePreferenceCookie(
+  name: string,
+  value: string,
+  maxAgeSeconds: number,
+  secure: boolean,
+): string {
+  const parts = [
+    `${name}=${encodeURIComponent(value)}`,
+    'Path=/',
+    'SameSite=Lax',
     `Max-Age=${maxAgeSeconds}`,
   ];
   if (secure) parts.push('Secure');

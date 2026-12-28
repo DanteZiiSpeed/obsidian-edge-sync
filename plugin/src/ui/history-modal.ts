@@ -39,7 +39,7 @@ export class FileHistoryModal extends Modal {
         this.render();
       }
     } catch (err) {
-      this.errorMsg = err instanceof Error ? err.message : "加载历史记录失败";
+      this.errorMsg = err instanceof Error ? err.message : this.controller.t("history.loadFailed");
       this.render();
     }
   }
@@ -51,8 +51,8 @@ export class FileHistoryModal extends Modal {
   private renderLoading(): void {
     const { contentEl } = this;
     contentEl.empty();
-    contentEl.createEl("h3", { text: `同步历史 · ${this.filePath}` });
-    contentEl.createEl("p", { cls: "edge-sync-panel-scope", text: "正在读取最近 10 个云端版本…" });
+    contentEl.createEl("h3", { text: this.controller.t("history.modalTitle", { path: this.filePath }) });
+    contentEl.createEl("p", { cls: "edge-sync-panel-scope", text: this.controller.t("history.loading") });
   }
 
   private async selectVersion(item: HistoryVersionItem): Promise<void> {
@@ -64,7 +64,7 @@ export class FileHistoryModal extends Modal {
     try {
       this.previewText = item.deleted ? null : await this.controller.fetchHistoryContent(item);
     } catch (err) {
-      this.errorMsg = err instanceof Error ? err.message : "无法解密该历史版本";
+      this.errorMsg = err instanceof Error ? err.message : this.controller.t("history.decryptFailed");
     } finally {
       this.loadingPreview = false;
       this.render();
@@ -74,7 +74,7 @@ export class FileHistoryModal extends Modal {
   private render(): void {
     const { contentEl } = this;
     contentEl.empty();
-    contentEl.createEl("h3", { text: `同步历史 · ${this.filePath}` });
+    contentEl.createEl("h3", { text: this.controller.t("history.modalTitle", { path: this.filePath }) });
 
     if (this.errorMsg) {
       contentEl.createEl("p", { cls: "edge-sync-error-inline", text: this.errorMsg });
@@ -83,7 +83,7 @@ export class FileHistoryModal extends Modal {
     if (this.versions.length === 0) {
       contentEl.createEl("p", {
         cls: "edge-sync-panel-scope",
-        text: "该文件暂无云端历史版本。",
+        text: this.controller.t("history.empty"),
       });
       return;
     }
@@ -104,13 +104,19 @@ export class FileHistoryModal extends Modal {
       meta.createDiv({
         cls: "edge-sync-history-size",
         text: item.deleted
-          ? `版本 #${item.rev} · 已删除`
-          : `版本 #${item.rev} · ${formatBytes(item.size)}`,
+          ? this.controller.t("history.versionDeleted", { rev: item.rev })
+          : this.controller.t("history.versionSize", {
+              rev: item.rev,
+              size: formatBytes(item.size),
+            }),
       });
 
       const restoreBtn = row.createEl("button", {
         cls: "mod-cta",
-        text: this.restoring && this.selected?.rev === item.rev ? "恢复中…" : "恢复此版本",
+        text:
+          this.restoring && this.selected?.rev === item.rev
+            ? this.controller.t("history.restoring")
+            : this.controller.t("history.restore"),
       });
       restoreBtn.disabled = item.deleted || this.restoring;
       restoreBtn.addEventListener("click", async (ev) => {
@@ -122,7 +128,8 @@ export class FileHistoryModal extends Modal {
           await this.controller.restoreHistoryVersion(this.filePath, item);
           this.close();
         } catch (err) {
-          this.errorMsg = err instanceof Error ? err.message : "恢复失败";
+          this.errorMsg =
+            err instanceof Error ? err.message : this.controller.t("history.restoreFailed");
           this.restoring = false;
           this.render();
         }
@@ -136,19 +143,28 @@ export class FileHistoryModal extends Modal {
     // Diff preview area
     if (this.selected) {
       if (this.loadingPreview) {
-        contentEl.createEl("p", { cls: "edge-sync-panel-scope", text: "正在解密版本内容…" });
+        contentEl.createEl("p", {
+          cls: "edge-sync-panel-scope",
+          text: this.controller.t("history.decrypting"),
+        });
       } else if (this.selected.deleted) {
-        contentEl.createEl("p", { cls: "edge-sync-panel-scope", text: "该版本为删除记录。" });
+        contentEl.createEl("p", {
+          cls: "edge-sync-panel-scope",
+          text: this.controller.t("history.deletedRecord"),
+        });
       } else if (this.previewText === null) {
         contentEl.createEl("p", {
           cls: "edge-sync-panel-scope",
-          text: "二进制文件不支持文本差异预览，可直接点击「恢复此版本」。",
+          text: this.controller.t("history.binaryNotice"),
         });
       } else {
         const diffBox = contentEl.createDiv({ cls: "edge-sync-diff-box" });
         const diffLines = computeLineDiff(this.currentText ?? "", this.previewText);
         if (diffLines.every((l) => l.kind === "same")) {
-          diffBox.createDiv({ cls: "edge-sync-diff-line", text: "与当前本地内容完全一致。" });
+          diffBox.createDiv({
+            cls: "edge-sync-diff-line",
+            text: this.controller.t("history.identical"),
+          });
         } else {
           for (const line of diffLines) {
             const prefix = line.kind === "add" ? "+ " : line.kind === "del" ? "- " : "  ";

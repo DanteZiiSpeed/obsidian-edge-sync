@@ -47,7 +47,9 @@ describe('AuthDO & Admin & Pairing & Web UI', () => {
     expect(s0.bootstrapped).toBe(false);
 
     // Unbootstrapped root renders Bootstrap HTML
-    const bootHtml = await (await srv.fetch('/')).text();
+    const bootHtml = await (
+      await srv.fetch('/', { headers: { 'Accept-Language': 'zh-CN' } })
+    ).text();
     expect(bootHtml).toContain('初始化 Edge Sync');
 
     const adminCreds = await makeUserCredentials('admin', 'AdminSecret!123');
@@ -141,7 +143,9 @@ describe('AuthDO & Admin & Pairing & Web UI', () => {
     const { invite } = (await invRes.json()) as AdminCreateInviteResponse;
 
     // Invite page renders valid registration HTML
-    const invPage = await srv.fetch(`/invite/${invite.code}`);
+    const invPage = await srv.fetch(`/invite/${invite.code}`, {
+      headers: { 'Accept-Language': 'zh-CN' },
+    });
     expect(invPage.status).toBe(200);
     const invHtml = await invPage.text();
     expect(invHtml).toContain('加入 Edge Sync');
@@ -279,8 +283,18 @@ describe('AuthDO & Admin & Pairing & Web UI', () => {
     });
     expect(createRes.status).toBe(201);
     const created = (await createRes.json()) as CreatePairingResponse;
-    expect(created.ttlSeconds).toBe(180);
+    expect(created.ttlSeconds).toBe(300);
     expect(created.pairingCode.length).toBeGreaterThanOrEqual(6);
+
+    // Zero-knowledge /p/:code landing page inspects pairing status WITHOUT consuming the code
+    const landingRes = await srv.fetch(`/p/${created.pairingCode}`, {
+      headers: { 'Accept-Language': 'zh-CN' },
+    });
+    expect(landingRes.status).toBe(200);
+    const landingHtml = await landingRes.text();
+    expect(landingHtml).toContain('连接 Obsidian');
+    expect(landingHtml).toContain('window.location.hash');
+    expect(landingHtml).not.toContain('opaque-blob');
 
     // First exchange succeeds
     const ex1 = await srv.fetch('/api/pairing/exchange', {
@@ -635,7 +649,7 @@ describe('AuthDO & Admin & Pairing & Web UI', () => {
     }
 
     // Service Worker: strictly Network-Only, no-cache header, never caches HTML/API
-    const swRes = await srv.fetch('/sw.js');
+    const swRes = await srv.fetch('/sw.js', { headers: { 'Accept-Language': 'zh-CN' } });
     expect(swRes.status).toBe(200);
     expect(swRes.headers.get('Content-Type')).toContain('application/javascript');
     expect(swRes.headers.get('Cache-Control')).toBe('no-cache');
@@ -644,6 +658,176 @@ describe('AuthDO & Admin & Pairing & Web UI', () => {
     expect(swJs).toContain('重试');
     expect(swJs).not.toContain('caches.open');
     expect(swJs).not.toContain('.put(');
+  });
+
+  it('enforces dual-dimension login exponential backoff (429 + Retry-After), deterministic fake salt anti-enumeration, and IP rate limits', async () => {
+    const srv = createTestServer();
+    const adminCreds = await makeUserCredentials('admin', 'AdminPass!999');
+    await srv.fetch('/api/bootstrap', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'admin',
+        authSecret: adminCreds.authSecret,
+        salt: adminCreds.salt,
+        keyCheck: adminCreds.keyCheck,
+      }),
+    });
+
+    // 1. Deterministic fake salt for non-existent user (never 404, identical on repeat, distinct across users)
+    const ghost1 = await srv.fetch('/api/auth/salt?username=ghost_user', {
+      headers: { 'CF-Connecting-IP': '10.0.0.1' },
+    });
+    expect(ghost1.status).toBe(200);
+    const g1 = (await ghost1.json()) as AuthSaltResponse;
+    expect(g1.salt.length).toBeGreaterThanOrEqual(20);
+
+    const ghost1Again = await srv.fetch('/api/auth/salt?username=ghost_user', {
+      headers: { 'CF-Connecting-IP': '10.0.0.1' },
+    });
+    expect(((await ghost1Again.json()) as AuthSaltResponse).salt).toBe(g1.salt);
+
+    const ghost2 = await srv.fetch('/api/auth/salt?username=other_ghost', {
+      headers: { 'CF-Connecting-IP': '10.0.0.1' },
+    });
+    expect(((await ghost2.json()) as AuthSaltResponse).salt).not.toBe(g1.salt);
+
+    // 2. Login dual-dimension exponential backoff: 5 failures -> 401; 6th -> 429 (30s) -> 120s -> 300s -> 900s
+    const ipA = '203.0.113.10';
+    for (let i = 1; i <= 5; i++) {
+      const r = await srv.fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': ipA },
+        body: JSON.stringify({ username: 'admin', authSecret: 'wrong-secret' }),
+      });
+      expect(r.status).toBe(401);
+    }
+
+    // 6th failure triggers 30s cooldown
+    const fail6 = await srv.fetch('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': ipA },
+      body: JSON.stringify({ username: 'admin', authSecret: 'wrong-secret' }),
+    });
+    expect(fail6.status).toBe(429);
+    expect(fail6.headers.get('Retry-After')).toBe('30');
+    const err6 = (await fail6.json()) as { error: { code: string; retryAfterSeconds?: number } };
+    expect(err6.error.code).toBe('RATE_LIMITED');
+    expect(err6.error.retryAfterSeconds).toBe(30);
+
+    // Different IP targeting locked username is STILL locked (user dimension)
+    const otherIpSameUser = await srv.fetch('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.22' },
+      body: JSON.stringify({ username: 'admin', authSecret: adminCreds.authSecret }),
+    });
+    expect(otherIpSameUser.status).toBe(429);
+
+    // Simulate cooldown expiry -> 7th failure triggers 120s, 8th -> 300s, 9th -> 900s, 10th -> 900s cap
+    const expectedSchedule = [120, 300, 900, 900];
+    for (const expectedSec of expectedSchedule) {
+      srv.authState.sqlStorage.exec('UPDATE rate_limits SET locked_until = 0');
+      const r = await srv.fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': ipA },
+        body: JSON.stringify({ username: 'admin', authSecret: 'wrong-secret' }),
+      });
+      expect(r.status).toBe(429);
+      const body = (await r.json()) as { error: { retryAfterSeconds?: number } };
+      expect(body.error.retryAfterSeconds).toBe(expectedSec);
+    }
+
+    // After cooldown expires, successful login clears failure counters immediately
+    srv.authState.sqlStorage.exec('UPDATE rate_limits SET locked_until = 0');
+    const okLogin = await srv.fetch('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': ipA },
+      body: JSON.stringify({ username: 'admin', authSecret: adminCreds.authSecret }),
+    });
+    expect(okLogin.status).toBe(200);
+    // Next wrong attempt is back to attempt #1 (401, NOT 429)
+    const afterClear = await srv.fetch('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': ipA },
+      body: JSON.stringify({ username: 'admin', authSecret: 'wrong-again' }),
+    });
+    expect(afterClear.status).toBe(401);
+
+    // 3. IP sliding-window rate limits: /api/auth/salt (20/min), /api/auth/invite/:code (15/min), /api/pairing/exchange (15/min)
+    const ipSalt = '192.0.2.1';
+    for (let i = 0; i < 20; i++) {
+      const r = await srv.fetch('/api/auth/salt?username=admin', {
+        headers: { 'CF-Connecting-IP': ipSalt },
+      });
+      expect(r.status).toBe(200);
+    }
+    const salt21 = await srv.fetch('/api/auth/salt?username=admin', {
+      headers: { 'CF-Connecting-IP': ipSalt },
+    });
+    expect(salt21.status).toBe(429);
+    expect(salt21.headers.get('Retry-After')).toBeTruthy();
+
+    const ipInv = '192.0.2.2';
+    for (let i = 0; i < 15; i++) {
+      const r = await srv.fetch('/api/auth/invite/NOPE', {
+        headers: { 'CF-Connecting-IP': ipInv },
+      });
+      expect(r.status).toBe(404);
+    }
+    const inv16 = await srv.fetch('/api/auth/invite/NOPE', {
+      headers: { 'CF-Connecting-IP': ipInv },
+    });
+    expect(inv16.status).toBe(429);
+
+    const ipPair = '192.0.2.3';
+    for (let i = 0; i < 15; i++) {
+      const r = await srv.fetch('/api/pairing/exchange', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': ipPair },
+        body: JSON.stringify({ pairingCode: 'NOPE1234' }),
+      });
+      expect(r.status).toBe(404);
+    }
+    const pair16 = await srv.fetch('/api/pairing/exchange', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': ipPair },
+      body: JSON.stringify({ pairingCode: 'NOPE1234' }),
+    });
+    expect(pair16.status).toBe(429);
+  });
+
+  it('serves desktop one-line installers (/install.sh & /install.ps1) and respects SSR locale (?lang= > Cookie > Accept-Language)', async () => {
+    const srv = createTestServer();
+
+    const shRes = await srv.fetch('/install.sh');
+    expect(shRes.status).toBe(200);
+    expect(shRes.headers.get('Content-Type')).toContain('text/plain');
+    const sh = await shRes.text();
+    expect(sh).toContain('DanteZiiSpeed/obsidian-edge-sync/releases/latest/download');
+    expect(sh).toContain('obsidian.json');
+    expect(sh).toContain('community-plugins.json');
+
+    const psRes = await srv.fetch('/install.ps1');
+    expect(psRes.status).toBe(200);
+    const ps = await psRes.text();
+    expect(ps).toContain('DanteZiiSpeed/obsidian-edge-sync/releases/latest/download');
+    expect(ps).toContain('obsidian.json');
+    expect(ps).toContain('community-plugins.json');
+
+    // SSR locale resolution: Accept-Language -> ko
+    const koRes = await srv.fetch('/', { headers: { 'Accept-Language': 'ko-KR,ko;q=0.9,en;q=0.8' } });
+    const koHtml = await koRes.text();
+    expect(koHtml).toContain('<html lang="ko">');
+    expect(koHtml).toContain('Edge Sync 초기화');
+
+    // ?lang=ja overrides Accept-Language and sets edge_sync_lang cookie
+    const jaRes = await srv.fetch('/?lang=ja', {
+      headers: { 'Accept-Language': 'en-US,en;q=0.9' },
+    });
+    expect(jaRes.headers.get('Set-Cookie')).toContain('edge_sync_lang=ja');
+    const jaHtml = await jaRes.text();
+    expect(jaHtml).toContain('<html lang="ja">');
+    expect(jaHtml).toContain('Edge Sync 初期設定');
   });
 
   it('allows admin quota adjustment and user slot reset (revoking tokens, wiping vault, allowing reinit)', async () => {
@@ -708,7 +892,7 @@ describe('AuthDO & Admin & Pairing & Web UI', () => {
 
     // Admin HTML page renders cleanly with Bearer/Cookie
     const adminHtmlRes = await srv.fetch('/admin', {
-      headers: { Authorization: `Bearer ${boot.token}` },
+      headers: { Authorization: `Bearer ${boot.token}`, 'Accept-Language': 'zh-CN' },
     });
     expect(adminHtmlRes.status).toBe(200);
     const adminHtml = await adminHtmlRes.text();

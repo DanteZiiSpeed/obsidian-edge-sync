@@ -1,6 +1,8 @@
 import { PluginSettingTab, Setting } from "obsidian";
 import type { Plugin } from "obsidian";
+import { SUPPORTED_LOCALES } from "@edge-sync/protocol";
 import { extractDomain, formatBytes } from "../format";
+import { LANGUAGE_LABELS, type LanguageSetting } from "../i18n";
 import { isPaired } from "../types";
 import type { PluginUIController } from "./controller";
 import { ManualLoginModal, PairingQrModal } from "./pairing-modal";
@@ -8,7 +10,7 @@ import { ManualLoginModal, PairingQrModal } from "./pairing-modal";
 /**
  * Restrained 2-section Settings Tab:
  * 1. Top Connection & Status Card
- * 2. Bottom default-collapsed <details> "同步范围" (strictly 3 items)
+ * 2. Bottom default-collapsed <details> "同步范围" (3 sync scope items + minimal language selector)
  */
 export class EdgeSyncSettingTab extends PluginSettingTab {
   private readonly controller: PluginUIController;
@@ -37,35 +39,36 @@ export class EdgeSyncSettingTab extends PluginSettingTab {
       const input = row.createEl("input", {
         cls: "edge-sync-pair-input",
         type: "text",
-        placeholder: "粘贴配对码或配对链接（obsidian://edge-sync-pair?...）",
+        placeholder: this.controller.t("settings.pairPlaceholder"),
       });
 
       const connectBtn = row.createEl("button", {
         cls: "mod-cta",
-        text: "连接",
+        text: this.controller.t("settings.connect"),
       });
 
-      const errorEl = card.createEl("p", { cls: "edge-sync-error-inline" });
+      const errorEl = card.createEl("p", { cls: "edge-sync-error-inline edge-sync-tabular" });
       errorEl.style.display = "none";
 
       const doConnect = async () => {
         const raw = input.value.trim();
         if (!raw) {
-          errorEl.textContent = "请先粘贴配对码。";
+          errorEl.textContent = this.controller.t("settings.emptyPairError");
           errorEl.style.display = "block";
           return;
         }
         errorEl.style.display = "none";
         connectBtn.disabled = true;
-        connectBtn.textContent = "连接中…";
+        connectBtn.textContent = this.controller.t("settings.connecting");
         try {
           await this.controller.connectWithPairingInput(raw);
           this.display();
         } catch (err) {
-          errorEl.textContent = err instanceof Error ? err.message : "配对失败，请确认配对码未过期。";
+          errorEl.textContent =
+            err instanceof Error ? err.message : this.controller.t("settings.pairFailed");
           errorEl.style.display = "block";
           connectBtn.disabled = false;
-          connectBtn.textContent = "连接";
+          connectBtn.textContent = this.controller.t("settings.connect");
         }
       };
 
@@ -83,7 +86,7 @@ export class EdgeSyncSettingTab extends PluginSettingTab {
       const webLinkBtn = footer.createEl("button", {
         cls: "edge-sync-link-btn",
         type: "button",
-        text: "打开服务端网页注册/登录",
+        text: this.controller.t("settings.openPortal"),
       });
       webLinkBtn.addEventListener("click", () => {
         const url = settings.serverUrl.trim();
@@ -97,7 +100,7 @@ export class EdgeSyncSettingTab extends PluginSettingTab {
       const manualBtn = footer.createEl("button", {
         cls: "edge-sync-link-btn",
         type: "button",
-        text: "使用站点与主密码登录",
+        text: this.controller.t("settings.manualLoginLink"),
       });
       manualBtn.addEventListener("click", () => {
         new ManualLoginModal(this.controller, () => this.display()).open();
@@ -115,7 +118,7 @@ export class EdgeSyncSettingTab extends PluginSettingTab {
     const disconnectBtn = header.createEl("button", {
       cls: "edge-sync-link-btn",
       type: "button",
-      text: "断开连接",
+      text: this.controller.t("settings.disconnect"),
     });
     disconnectBtn.addEventListener("click", async () => {
       await this.controller.disconnect();
@@ -129,7 +132,7 @@ export class EdgeSyncSettingTab extends PluginSettingTab {
 
     const quotaWrap = card.createDiv({ cls: "edge-sync-quota-wrap" });
     const quotaRow = quotaWrap.createDiv({ cls: "edge-sync-quota-row edge-sync-tabular" });
-    quotaRow.createSpan({ text: "云端加密空间" });
+    quotaRow.createSpan({ text: this.controller.t("settings.cloudStorage") });
     quotaRow.createSpan({ text: `${formatBytes(used)} / ${formatBytes(quota)}` });
 
     const track = quotaWrap.createDiv({ cls: "edge-sync-quota-track" });
@@ -145,9 +148,11 @@ export class EdgeSyncSettingTab extends PluginSettingTab {
       const banner = card.createDiv({ cls: "edge-sync-conflict-banner" });
       banner.createSpan({
         cls: "edge-sync-tabular",
-        text: `存在 ${state.conflicts.length} 处文件冲突待处理`,
+        text: this.controller.t("settings.conflictBanner", { count: state.conflicts.length }),
       });
-      const resolveBtn = banner.createEl("button", { text: "处理冲突" });
+      const resolveBtn = banner.createEl("button", {
+        text: this.controller.t("settings.resolveConflicts"),
+      });
       resolveBtn.addEventListener("click", () => {
         this.controller.openConflictModal();
       });
@@ -156,7 +161,7 @@ export class EdgeSyncSettingTab extends PluginSettingTab {
     const actions = card.createDiv({ cls: "edge-sync-card-footer" });
     const pairNewBtn = actions.createEl("button", {
       cls: "mod-cta",
-      text: "配对新设备（3分钟二维码）",
+      text: this.controller.t("settings.pairNewDevice"),
     });
     pairNewBtn.addEventListener("click", () => {
       new PairingQrModal(this.controller).open();
@@ -169,17 +174,15 @@ export class EdgeSyncSettingTab extends PluginSettingTab {
     // Collapsed by default (do not set open attribute)
     details.createEl("summary", {
       cls: "edge-sync-scope-summary",
-      text: "同步范围",
+      text: this.controller.t("settings.scopeSummary"),
     });
 
     const body = details.createDiv({ cls: "edge-sync-scope-body" });
 
     // Item 1: .obsidian config single toggle with honest subtitle
     new Setting(body)
-      .setName("同步插件与外观配置")
-      .setDesc(
-        "开启后同步 .obsidian 下的插件与主题配置；始终自动排除 workspace*.json、临时锁与缓存，部分插件变更需重启 Obsidian 后生效。"
-      )
+      .setName(this.controller.t("settings.syncObsidianName"))
+      .setDesc(this.controller.t("settings.syncObsidianDesc"))
       .addToggle((toggle) => {
         toggle.setValue(settings.syncObsidianConfig).onChange(async (value) => {
           await this.controller.updateScopeSettings({ syncObsidianConfig: value });
@@ -189,10 +192,8 @@ export class EdgeSyncSettingTab extends PluginSettingTab {
     // Item 2: Large attachment skip threshold (MB)
     const defaultMB = this.controller.isMobile ? 5 : 20;
     new Setting(body)
-      .setName("大附件跳过阈值（MB）")
-      .setDesc(
-        `超过此大小的本地或远端附件将自动跳过传输，且绝不会反向删除云端已有文件（当前平台默认 ${defaultMB} MB）。`
-      )
+      .setName(this.controller.t("settings.maxFileSizeName"))
+      .setDesc(this.controller.t("settings.maxFileSizeDesc", { defaultMB }))
       .addText((text) => {
         text.inputEl.type = "number";
         text.inputEl.min = "1";
@@ -208,8 +209,8 @@ export class EdgeSyncSettingTab extends PluginSettingTab {
 
     // Item 3: Custom ignore paths
     new Setting(body)
-      .setName("自定义忽略路径")
-      .setDesc("每行一条路径或目录前缀（例如 Private/ 或 *.tmp），匹配的文件不参与同步。")
+      .setName(this.controller.t("settings.customIgnoreName"))
+      .setDesc(this.controller.t("settings.customIgnoreDesc"))
       .addTextArea((area) => {
         area.inputEl.addClass("edge-sync-ignore-textarea");
         area.setPlaceholder("Private/\nDrafts/*.tmp");
@@ -220,6 +221,21 @@ export class EdgeSyncSettingTab extends PluginSettingTab {
             .map((line) => line.trim())
             .filter(Boolean);
           await this.controller.updateScopeSettings({ customIgnorePaths: lines });
+        });
+      });
+
+    // Bottom minimal interface language selector inside folded details
+    new Setting(body)
+      .setName(this.controller.t("settings.languageName"))
+      .setDesc(this.controller.t("settings.languageDesc"))
+      .addDropdown((dropdown) => {
+        dropdown.addOption("auto", this.controller.t("settings.languageAuto"));
+        for (const loc of SUPPORTED_LOCALES) {
+          dropdown.addOption(loc, LANGUAGE_LABELS[loc]);
+        }
+        dropdown.setValue(settings.language || "auto").onChange(async (val) => {
+          await this.controller.updateScopeSettings({ language: val as LanguageSetting });
+          this.display();
         });
       });
   }

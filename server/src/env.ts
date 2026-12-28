@@ -47,6 +47,8 @@ export interface DONamespaceLike {
 export interface Env {
   AUTH_DO: DONamespaceLike;
   VAULT_DO: DONamespaceLike;
+  /** Set to "true" once Edge Sync is listed in the official Obsidian Community Plugin directory. */
+  OFFICIAL_PLUGIN_MARKET?: string;
 }
 
 /**

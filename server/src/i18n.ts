@@ -1,0 +1,884 @@
+/**
+ * Full-site 4-language SSR + inline client i18n for Edge Sync Server.
+ * Supports zh-CN, en, ja, ko with zero flash of untranslated text.
+ * Resolves locale strictly by: ?lang= > Cookie(edge_sync_lang) > Accept-Language > 'en'.
+ */
+
+import {
+  resolveLocale,
+  SUPPORTED_LOCALES,
+  type SupportedLocale,
+} from '@edge-sync/protocol';
+
+export type ServerLocale = SupportedLocale;
+
+export const SERVER_LOCALES = SUPPORTED_LOCALES;
+
+export const LANG_COOKIE_NAME = 'edge_sync_lang';
+
+export const LOCALE_LABELS: Record<ServerLocale, string> = {
+  'zh-CN': '简',
+  en: 'EN',
+  ja: '日',
+  ko: '한',
+};
+
+export interface ServerTranslations {
+  htmlLang: string;
+  // Shared
+  appName: string;
+  close: string;
+  cancel: string;
+  done: string;
+  copy: string;
+  copied: string;
+  retry: string;
+  logout: string;
+  adminBadge: string;
+  youBadge: string;
+  statusActive: string;
+  statusResetPending: string;
+  statusValid: string;
+  statusExpired: string;
+  statusExhausted: string;
+  statusRevoked: string;
+  networkError: string;
+  cryptoError: string;
+  keyCheckFailed: string;
+  usernameLabel: string;
+  passwordLabel: string;
+  masterPasswordLabel: string;
+  confirmPasswordLabel: string;
+  passwordMismatch: string;
+  derivingKey: string;
+  rateLimitedWait: string; // uses {s}
+  // Pairing card shared
+  openObsidianPair: string;
+  copyPairLink: string;
+  copyRawCodeTitle: string;
+  copyRawCodeBtn: string;
+  pairCountdownPrefix: string; // 5 分钟一次性配对码（剩余 {s}s）
+  pairExpiredHint: string;
+  // Bootstrap
+  bootTitle: string;
+  bootHeading: string;
+  bootSub: string;
+  bootUsernameLabel: string;
+  bootPasswordLabel: string;
+  bootSubmit: string;
+  bootDoneHeading: string;
+  bootDoneSub: string;
+  recoveryKeyTitle: string;
+  copyRecoveryKey: string;
+  enterAdmin: string;
+  bootFailed: string;
+  // Portal (/)
+  portalTitle: string;
+  portalSub: string;
+  loginBtn: string;
+  loginFailed: string;
+  pairCreateFailed: string;
+  // Invite (/invite/:code)
+  inviteUnavailableTitle: string;
+  inviteUnavailableHeading: string;
+  inviteUnavailableDefault: string;
+  backHome: string;
+  inviteJoinHeading: string;
+  inviteResetHeading: string;
+  inviteSubQuota: string; // {quota} {maxFile}
+  invitePasswordLabel: string;
+  inviteCreateBtn: string;
+  inviteResetBtn: string;
+  inviteReadyHeading: string;
+  inviteReadySub: string;
+  recoveryKeyWarn: string;
+  inviteRegisterFailed: string;
+  // Pairing Landing Page (/p/:code)
+  landingTitle: string;
+  landingHeading: string;
+  landingSub: string;
+  landingInvalidHeading: string;
+  landingInvalidSub: string;
+  landingExpiredSub: string;
+  landingMissingKey: string;
+  landingFirstTimeTitle: string;
+  landingSwitchPlatform: string;
+  landingMacLinuxStep1: string;
+  landingWindowsStep1: string;
+  landingMobileOfficialStep1: string;
+  landingMobileOfficialBtn: string;
+  landingMobileBratStep1: string;
+  landingMobileBratOpenBtn: string;
+  landingMobileBratCopyRepo: string;
+  landingStep2Return: string;
+  landingCopyCmd: string;
+  // Admin Console (/admin)
+  adminTitle: string;
+  adminSub: string; // {user}
+  statUsers: string;
+  statTotalUsed: string;
+  statActiveInvites: string;
+  usersSectionTitle: string;
+  usersEmpty: string;
+  colUsername: string;
+  colUsageQuota: string;
+  colMaxFile: string;
+  colLastActive: string;
+  colStatus: string;
+  colActions: string;
+  btnConfig: string;
+  btnPairSelf: string;
+  btnSelfEntry: string;
+  btnCopiedEntry: string;
+  btnResetSlot: string;
+  invitesSectionTitle: string;
+  btnNewInvite: string;
+  invitesEmpty: string;
+  colInviteCode: string;
+  colUsedLimit: string;
+  colQuotaMaxFile: string;
+  colExpires: string;
+  btnRevoke: string;
+  btnCopyLink: string;
+  inactiveDetailsTitle: string; // {n}
+  inactiveDetailsSub: string;
+  btnPruneInactive: string;
+  pruningText: string;
+  pruneFailed: string;
+  revokeFailed: string;
+  // Dialog 1: Admin Self Pairing
+  pdTitle: string;
+  pdLoading: string;
+  pdSub: string;
+  pdAccountLabel: string;
+  pdSubmit: string;
+  pdSessionExpired: string;
+  pdWrongPassword: string;
+  // Dialog 2: Account Config
+  qdTitle: string;
+  qdRefStrip: string; // {used} {total}
+  qdWarnBelowUsed: string;
+  qdQuotaLabel: string;
+  qdMaxFileLabel: string;
+  qdSaveBtn: string;
+  qdSavingText: string;
+  qdSaveFailed: string;
+  valQuotaRange: string;
+  valMaxFileRange: string;
+  valMaxFileGtQuota: string;
+  valDaysRange: string;
+  valUsesRange: string;
+  // Dialog 3: Reset Friend Slot
+  rdTitle: string;
+  rdConfirmLead: string; // {user}
+  rdImpact1: string;
+  rdImpact2: string;
+  rdImpact3: string;
+  rdSubmit: string;
+  rdSubmitting: string;
+  rdFailed: string;
+  rdSummary: string; // {freed} {sessions}
+  rdLinkLabel: string;
+  rdCopyLink: string;
+  // Dialog 4: New Invite
+  idTitle: string;
+  idDaysLabel: string;
+  idUsesLabel: string;
+  idQuotaLabel: string;
+  idMaxFileLabel: string;
+  idSubmit: string;
+  idSubmitting: string;
+  idFailed: string;
+  idResultLead: string;
+  idCopyLink: string;
+  // PWA Offline
+  offlineTitle: string;
+  offlineHeading: string;
+  offlineSub: string;
+}
+
+const ZH_CN: ServerTranslations = {
+  htmlLang: 'zh-CN',
+  appName: 'Edge Sync',
+  close: '关闭',
+  cancel: '取消',
+  done: '完成',
+  copy: '复制',
+  copied: '已复制',
+  retry: '重试',
+  logout: '退出',
+  adminBadge: '管理员',
+  youBadge: '你',
+  statusActive: '正常',
+  statusResetPending: '待重设',
+  statusValid: '有效',
+  statusExpired: '已过期',
+  statusExhausted: '已用完',
+  statusRevoked: '已撤销',
+  networkError: '网络请求失败，请重试',
+  cryptoError: '本地密钥派生或请求失败',
+  keyCheckFailed: '主密码本地校验失败（keyCheck 不匹配）',
+  usernameLabel: '用户名',
+  passwordLabel: '密码',
+  masterPasswordLabel: '主密码',
+  confirmPasswordLabel: '确认主密码',
+  passwordMismatch: '两次输入的密码不一致',
+  derivingKey: '本地派生密钥中...',
+  rateLimitedWait: '请稍候 ({s}s)',
+  openObsidianPair: '打开 Obsidian 完成配对',
+  copyPairLink: '复制配对链接',
+  copyRawCodeTitle: '复制裸配对码',
+  copyRawCodeBtn: '复制配对码',
+  pairCountdownPrefix: '5 分钟一次性配对码（剩余 {s}s）',
+  pairExpiredHint: '配对码已过期，请重新生成',
+  bootTitle: '初始化 Edge Sync',
+  bootHeading: '初始化 Edge Sync',
+  bootSub: '设置管理员账号与主密码，仅可执行一次。所有密钥在浏览器本地派生，主密码绝不发送给服务端。',
+  bootUsernameLabel: '管理员用户名',
+  bootPasswordLabel: '主密码（至少 8 位）',
+  bootSubmit: '初始化并进入管理台',
+  bootDoneHeading: '初始化完成',
+  bootDoneSub: '请离线保存管理员一次性恢复密钥（服务端不存储），保存后进入管理台。',
+  recoveryKeyTitle: '一次性恢复密钥（Recovery Key）',
+  copyRecoveryKey: '复制密钥',
+  enterAdmin: '进入管理台',
+  bootFailed: '初始化失败',
+  portalTitle: 'Edge Sync',
+  portalSub: '输入用户名与主密码登录。主密码仅在本地派生密钥，绝不发送给服务端。',
+  loginBtn: '登录',
+  loginFailed: '用户名或主密码错误',
+  pairCreateFailed: '生成配对码失败',
+  inviteUnavailableTitle: '邀请链接不可用 - Edge Sync',
+  inviteUnavailableHeading: '邀请链接不可用',
+  inviteUnavailableDefault: '该邀请链接无效或已过期，请联系管理员重新生成。',
+  backHome: '返回首页',
+  inviteJoinHeading: '加入 Edge Sync',
+  inviteResetHeading: '重新初始化加密库',
+  inviteSubQuota: '专属空间配额 {quota} · 单文件上限 {maxFile}。主密码仅在浏览器本地派生密钥，绝不发送给服务端。',
+  invitePasswordLabel: '主密码（唯一密钥，至少 8 位）',
+  inviteCreateBtn: '创建专属加密库',
+  inviteResetBtn: '重设密钥并生成配对码',
+  inviteReadyHeading: '加密库已就绪',
+  inviteReadySub: '请先保存下方一次性恢复密钥，再扫码或点击按钮连接 Obsidian。',
+  recoveryKeyWarn: '仅在此页面展示一次，服务端永不保存。请妥善离线备份。',
+  inviteRegisterFailed: '注册失败',
+  landingTitle: '设备配对 - Edge Sync',
+  landingHeading: '连接 Obsidian',
+  landingSub: '零知识端到端加密配对，密钥仅留在当前页面本地，服务端无法获取。',
+  landingInvalidHeading: '配对码不可用',
+  landingInvalidSub: '该配对链接无效或已被使用，请在已登录设备重新生成。',
+  landingExpiredSub: '该配对码已超过 5 分钟有效期，请在已登录设备重新生成。',
+  landingMissingKey: '当前链接缺少本地密钥片段（#k=），请确认完整扫描或复制了配对链接。',
+  landingFirstTimeTitle: '首次使用？2 步安装',
+  landingSwitchPlatform: '切换平台',
+  landingMacLinuxStep1: '第 1 步：在终端运行一键安装命令（自动识别 Obsidian 库并合并启用插件）',
+  landingWindowsStep1: '第 1 步：在 PowerShell 运行一键安装命令（自动识别 Obsidian 库并合并启用插件）',
+  landingMobileOfficialStep1: '第 1 步：在 Obsidian 插件市场安装并启用 Edge Sync',
+  landingMobileOfficialBtn: '打开插件市场安装 Edge Sync',
+  landingMobileBratStep1: '第 1 步：先在 Obsidian 中安装 BRAT 插件，再添加以下仓库地址',
+  landingMobileBratOpenBtn: '打开 Obsidian 安装 BRAT',
+  landingMobileBratCopyRepo: '复制仓库地址',
+  landingStep2Return: '第 2 步：重启或切回 Obsidian 后，点击上方「打开 Obsidian 完成配对」即可自动连接。',
+  landingCopyCmd: '复制安装命令',
+  adminTitle: 'Edge Sync 管理台',
+  adminSub: '零知识架构 · 管理员 {user} · 仅见空间配额与活跃时间，无法查看任何笔记标题与内容。',
+  statUsers: '用户数',
+  statTotalUsed: '全服已用 / 5GB',
+  statActiveInvites: '有效邀请',
+  usersSectionTitle: '用户空间与槽位管理',
+  usersEmpty: '暂无用户，请先新建邀请链接。',
+  colUsername: '用户名',
+  colUsageQuota: '空间用量 / 配额',
+  colMaxFile: '单文件上限',
+  colLastActive: '最近活跃 (UTC)',
+  colStatus: '状态',
+  colActions: '操作',
+  btnConfig: '配置',
+  btnPairSelf: '配对设备',
+  btnSelfEntry: '自助入口',
+  btnCopiedEntry: '已复制入口',
+  btnResetSlot: '重置槽位',
+  invitesSectionTitle: '邀请链接',
+  btnNewInvite: '新建邀请',
+  invitesEmpty: '暂无有效邀请链接，点击右上角「新建邀请」创建。',
+  colInviteCode: '邀请码',
+  colUsedLimit: '已用 / 上限',
+  colQuotaMaxFile: '配额 / 单文件',
+  colExpires: '到期日',
+  btnRevoke: '撤销',
+  btnCopyLink: '复制链接',
+  inactiveDetailsTitle: '已失效记录 ({n})',
+  inactiveDetailsSub: '已过期或名额已满的历史邀请记录',
+  btnPruneInactive: '清空失效记录',
+  pruningText: '清理中...',
+  pruneFailed: '清空失效记录失败',
+  revokeFailed: '撤销邀请链接失败',
+  pdTitle: '配对我的设备',
+  pdLoading: '正在生成 5 分钟配对码...',
+  pdSub: '仅为你本人账号派生密钥并生成 5 分钟一次性配对码，主密码绝不离开当前浏览器。',
+  pdAccountLabel: '当前账号',
+  pdSubmit: '生成 5 分钟配对码',
+  pdSessionExpired: '会话已失效，请输入主密码重新验证',
+  pdWrongPassword: '主密码错误',
+  qdTitle: '账户配置',
+  qdRefStrip: '当前已用 {used} · 全服已用 {total} / 5.00 GB 参考上限',
+  qdWarnBelowUsed: '低于当前已用将暂停新写入，不会删除已有数据',
+  qdQuotaLabel: '空间配额 (MB)',
+  qdMaxFileLabel: '单文件上限 (MB)',
+  qdSaveBtn: '保存配置',
+  qdSavingText: '保存中...',
+  qdSaveFailed: '保存失败',
+  valQuotaRange: '空间配额须在 1 MB 至 5120 MB（5 GB）之间',
+  valMaxFileRange: '单文件上限须在 1 MB 至 100 MB 之间',
+  valMaxFileGtQuota: '单文件上限不能超过空间配额',
+  valDaysRange: '有效天数须在 1 至 365 天之间',
+  valUsesRange: '可用人数须在 1 至 100 人之间',
+  rdTitle: '重置槽位',
+  rdConfirmLead: '确认重置用户 {user} 的云端加密库槽位？此操作将：',
+  rdImpact1: '清空该用户云端全部密文分块与同步历史，立即释放空间',
+  rdImpact2: '吊销该用户所有旧设备会话令牌（旧设备将优雅暂停同步）',
+  rdImpact3: '不会删除用户本地设备上的任何笔记文件，并生成一次性重设链接',
+  rdSubmit: '确认重置',
+  rdSubmitting: '重置中...',
+  rdFailed: '重置失败',
+  rdSummary: '已释放 {freed} · 吊销 {sessions} 个旧设备会话',
+  rdLinkLabel: '一次性重设邀请链接（请发给对方本人重新设定主密码）',
+  rdCopyLink: '复制重设链接',
+  idTitle: '新建邀请链接',
+  idDaysLabel: '有效天数',
+  idUsesLabel: '可用人数',
+  idQuotaLabel: '单人空间配额 (MB)',
+  idMaxFileLabel: '单文件上限 (MB)',
+  idSubmit: '生成邀请链接',
+  idSubmitting: '生成中...',
+  idFailed: '生成邀请链接失败',
+  idResultLead: '邀请链接已生成，发送给朋友在浏览器中打开注册',
+  idCopyLink: '复制邀请链接',
+  offlineTitle: '离线 - Edge Sync',
+  offlineHeading: '当前处于离线状态',
+  offlineSub: '无法连接到 Edge Sync 服务端。请检查网络连接后重试。',
+};
+
+const EN: ServerTranslations = {
+  htmlLang: 'en',
+  appName: 'Edge Sync',
+  close: 'Close',
+  cancel: 'Cancel',
+  done: 'Done',
+  copy: 'Copy',
+  copied: 'Copied',
+  retry: 'Retry',
+  logout: 'Sign out',
+  adminBadge: 'Admin',
+  youBadge: 'You',
+  statusActive: 'Active',
+  statusResetPending: 'Reset pending',
+  statusValid: 'Valid',
+  statusExpired: 'Expired',
+  statusExhausted: 'Exhausted',
+  statusRevoked: 'Revoked',
+  networkError: 'Network request failed. Please try again.',
+  cryptoError: 'Local key derivation or request failed.',
+  keyCheckFailed: 'Master password verification failed (keyCheck mismatch).',
+  usernameLabel: 'Username',
+  passwordLabel: 'Password',
+  masterPasswordLabel: 'Master password',
+  confirmPasswordLabel: 'Confirm master password',
+  passwordMismatch: 'Passwords do not match.',
+  derivingKey: 'Deriving keys locally...',
+  rateLimitedWait: 'Wait ({s}s)',
+  openObsidianPair: 'Open Obsidian to Pair',
+  copyPairLink: 'Copy pairing link',
+  copyRawCodeTitle: 'Copy raw pairing code',
+  copyRawCodeBtn: 'Copy code',
+  pairCountdownPrefix: '5-minute one-time code ({s}s left)',
+  pairExpiredHint: 'Pairing code expired. Please generate a new one.',
+  bootTitle: 'Initialize Edge Sync',
+  bootHeading: 'Initialize Edge Sync',
+  bootSub: 'Create the one-time admin account. All keys are derived locally in your browser and never sent to the server.',
+  bootUsernameLabel: 'Admin username',
+  bootPasswordLabel: 'Master password (min 8 chars)',
+  bootSubmit: 'Initialize & Open Console',
+  bootDoneHeading: 'Initialization Complete',
+  bootDoneSub: 'Save your one-time Recovery Key offline before entering the console. The server never stores it.',
+  recoveryKeyTitle: 'One-Time Recovery Key',
+  copyRecoveryKey: 'Copy key',
+  enterAdmin: 'Open Admin Console',
+  bootFailed: 'Initialization failed',
+  portalTitle: 'Edge Sync',
+  portalSub: 'Sign in with your username and master password. Keys are derived locally and never leave your browser.',
+  loginBtn: 'Sign in',
+  loginFailed: 'Invalid username or master password.',
+  pairCreateFailed: 'Failed to create pairing code.',
+  inviteUnavailableTitle: 'Invite Unavailable - Edge Sync',
+  inviteUnavailableHeading: 'Invite Unavailable',
+  inviteUnavailableDefault: 'This invite link is invalid or expired. Ask the admin for a new one.',
+  backHome: 'Back to Home',
+  inviteJoinHeading: 'Join Edge Sync',
+  inviteResetHeading: 'Re-initialize Encrypted Vault',
+  inviteSubQuota: 'Storage quota {quota} · Max file {maxFile}. Your master password derives keys locally and never leaves this browser.',
+  invitePasswordLabel: 'Master password (min 8 chars)',
+  inviteCreateBtn: 'Create Encrypted Vault',
+  inviteResetBtn: 'Reset Key & Generate Pairing Code',
+  inviteReadyHeading: 'Vault Ready',
+  inviteReadySub: 'Save your one-time Recovery Key first, then scan or click below to connect Obsidian.',
+  recoveryKeyWarn: 'Shown once only and never stored on the server. Keep an offline backup.',
+  inviteRegisterFailed: 'Registration failed',
+  landingTitle: 'Pair Device - Edge Sync',
+  landingHeading: 'Connect Obsidian',
+  landingSub: 'Zero-knowledge E2EE pairing. Your vault key stays in the local URL fragment and is never sent to the server.',
+  landingInvalidHeading: 'Pairing Code Unavailable',
+  landingInvalidSub: 'This pairing link is invalid or already redeemed. Generate a new one from a signed-in device.',
+  landingExpiredSub: 'This pairing code expired after 5 minutes. Generate a new one from a signed-in device.',
+  landingMissingKey: 'Missing local key fragment (#k=). Please scan the QR code or copy the complete link.',
+  landingFirstTimeTitle: 'First time? 2-step install',
+  landingSwitchPlatform: 'Switch platform',
+  landingMacLinuxStep1: 'Step 1: Run the one-line installer in Terminal (auto-detects your Obsidian vault and enables the plugin)',
+  landingWindowsStep1: 'Step 1: Run the one-line installer in PowerShell (auto-detects your Obsidian vault and enables the plugin)',
+  landingMobileOfficialStep1: 'Step 1: Install and enable Edge Sync from Obsidian Community Plugins',
+  landingMobileOfficialBtn: 'Open Community Plugins',
+  landingMobileBratStep1: 'Step 1: Install BRAT in Obsidian, then add this repository',
+  landingMobileBratOpenBtn: 'Open Obsidian to Install BRAT',
+  landingMobileBratCopyRepo: 'Copy repository',
+  landingStep2Return: 'Step 2: Restart or switch back to Obsidian, then tap "Open Obsidian to Pair" above.',
+  landingCopyCmd: 'Copy command',
+  adminTitle: 'Edge Sync Admin',
+  adminSub: 'Zero-knowledge · Admin {user} · Only storage metrics and activity are visible, never note names or contents.',
+  statUsers: 'Users',
+  statTotalUsed: 'Used / 5GB',
+  statActiveInvites: 'Active invites',
+  usersSectionTitle: 'Users & Vault Slots',
+  usersEmpty: 'No users yet. Create an invite link first.',
+  colUsername: 'User',
+  colUsageQuota: 'Used / Quota',
+  colMaxFile: 'Max file',
+  colLastActive: 'Last active (UTC)',
+  colStatus: 'Status',
+  colActions: 'Actions',
+  btnConfig: 'Config',
+  btnPairSelf: 'Pair device',
+  btnSelfEntry: 'Self link',
+  btnCopiedEntry: 'Link copied',
+  btnResetSlot: 'Reset slot',
+  invitesSectionTitle: 'Invite Links',
+  btnNewInvite: 'New invite',
+  invitesEmpty: 'No active invite links. Click "New invite" to create one.',
+  colInviteCode: 'Code',
+  colUsedLimit: 'Used / Max',
+  colQuotaMaxFile: 'Quota / Max file',
+  colExpires: 'Expires',
+  btnRevoke: 'Revoke',
+  btnCopyLink: 'Copy link',
+  inactiveDetailsTitle: 'Inactive records ({n})',
+  inactiveDetailsSub: 'Expired or fully redeemed invite records',
+  btnPruneInactive: 'Clear inactive',
+  pruningText: 'Clearing...',
+  pruneFailed: 'Failed to clear inactive records.',
+  revokeFailed: 'Failed to revoke invite.',
+  pdTitle: 'Pair My Device',
+  pdLoading: 'Generating 5-minute pairing code...',
+  pdSub: 'Derives keys locally for your own account to issue a 5-minute one-time code.',
+  pdAccountLabel: 'Account',
+  pdSubmit: 'Generate 5-min Code',
+  pdSessionExpired: 'Session expired. Enter your master password to unlock.',
+  pdWrongPassword: 'Incorrect master password.',
+  qdTitle: 'Account Config',
+  qdRefStrip: 'User used {used} · Total {total} / 5.00 GB free reference',
+  qdWarnBelowUsed: 'Setting below current usage pauses new writes without deleting existing data.',
+  qdQuotaLabel: 'Storage quota (MB)',
+  qdMaxFileLabel: 'Max file size (MB)',
+  qdSaveBtn: 'Save config',
+  qdSavingText: 'Saving...',
+  qdSaveFailed: 'Failed to save config.',
+  valQuotaRange: 'Storage quota must be between 1 MB and 5120 MB (5 GB).',
+  valMaxFileRange: 'Max file size must be between 1 MB and 100 MB.',
+  valMaxFileGtQuota: 'Max file size cannot exceed storage quota.',
+  valDaysRange: 'Expiry days must be between 1 and 365.',
+  valUsesRange: 'Max uses must be between 1 and 100.',
+  rdTitle: 'Reset Slot',
+  rdConfirmLead: 'Reset cloud vault slot for {user}? This will:',
+  rdImpact1: 'Wipe all encrypted cloud chunks and sync history to reclaim space immediately',
+  rdImpact2: 'Revoke all existing device sessions (old devices will pause sync gracefully)',
+  rdImpact3: 'Keep all local notes on the user devices untouched and issue a one-time reset link',
+  rdSubmit: 'Confirm Reset',
+  rdSubmitting: 'Resetting...',
+  rdFailed: 'Reset failed.',
+  rdSummary: 'Freed {freed} · Revoked {sessions} sessions',
+  rdLinkLabel: 'One-time reset link (send to the user to set a new master password)',
+  rdCopyLink: 'Copy reset link',
+  idTitle: 'New Invite Link',
+  idDaysLabel: 'Valid days',
+  idUsesLabel: 'Max uses',
+  idQuotaLabel: 'Per-user quota (MB)',
+  idMaxFileLabel: 'Max file size (MB)',
+  idSubmit: 'Create Invite',
+  idSubmitting: 'Creating...',
+  idFailed: 'Failed to create invite.',
+  idResultLead: 'Invite link created. Share it with your friend to register in their browser.',
+  idCopyLink: 'Copy invite link',
+  offlineTitle: 'Offline - Edge Sync',
+  offlineHeading: 'You are offline',
+  offlineSub: 'Unable to reach the Edge Sync server. Check your connection and retry.',
+};
+
+const JA: ServerTranslations = {
+  htmlLang: 'ja',
+  appName: 'Edge Sync',
+  close: '閉じる',
+  cancel: 'キャンセル',
+  done: '完了',
+  copy: 'コピー',
+  copied: 'コピー済み',
+  retry: '再試行',
+  logout: 'ログアウト',
+  adminBadge: '管理者',
+  youBadge: 'あなた',
+  statusActive: '正常',
+  statusResetPending: '再設定待ち',
+  statusValid: '有効',
+  statusExpired: '期限切れ',
+  statusExhausted: '上限到達',
+  statusRevoked: '取消済み',
+  networkError: '通信に失敗しました。再試行してください。',
+  cryptoError: 'ローカル鍵導出または通信に失敗しました。',
+  keyCheckFailed: 'マスターパスワードのローカル検証に失敗しました。',
+  usernameLabel: 'ユーザー名',
+  passwordLabel: 'パスワード',
+  masterPasswordLabel: 'マスターパスワード',
+  confirmPasswordLabel: 'マスターパスワード（確認）',
+  passwordMismatch: 'パスワードが一致しません。',
+  derivingKey: 'ローカルで鍵を導出中...',
+  rateLimitedWait: '待機 ({s}s)',
+  openObsidianPair: 'Obsidian を開いてペアリング',
+  copyPairLink: 'ペアリングリンクをコピー',
+  copyRawCodeTitle: '生ペアリングコードをコピー',
+  copyRawCodeBtn: 'コードをコピー',
+  pairCountdownPrefix: '5分間ワンタイムコード（残り {s}s）',
+  pairExpiredHint: 'コードの有効期限が切れました。再生成してください。',
+  bootTitle: 'Edge Sync 初期設定',
+  bootHeading: 'Edge Sync 初期設定',
+  bootSub: '管理者アカウントを作成します（1回限り）。鍵はブラウザ内で生成され、パスワードは送信されません。',
+  bootUsernameLabel: '管理者ユーザー名',
+  bootPasswordLabel: 'マスターパスワード（8文字以上）',
+  bootSubmit: '初期化して管理画面へ',
+  bootDoneHeading: '初期化が完了しました',
+  bootDoneSub: '管理画面へ進む前に、ワンタイム復旧キーをオフラインで保存してください。',
+  recoveryKeyTitle: 'ワンタイム復旧キー（Recovery Key）',
+  copyRecoveryKey: 'キーをコピー',
+  enterAdmin: '管理画面を開く',
+  bootFailed: '初期化に失敗しました',
+  portalTitle: 'Edge Sync',
+  portalSub: 'ユーザー名とマスターパスワードでログインします。鍵はローカルでのみ導出されます。',
+  loginBtn: 'ログイン',
+  loginFailed: 'ユーザー名またはマスターパスワードが正しくありません。',
+  pairCreateFailed: 'ペアリングコードの生成に失敗しました。',
+  inviteUnavailableTitle: '招待リンク無効 - Edge Sync',
+  inviteUnavailableHeading: '招待リンクを利用できません',
+  inviteUnavailableDefault: 'この招待リンクは無効または期限切れです。管理者に再発行を依頼してください。',
+  backHome: 'ホームへ戻る',
+  inviteJoinHeading: 'Edge Sync に参加',
+  inviteResetHeading: '暗号化保管庫を再初期化',
+  inviteSubQuota: '割当容量 {quota} · 最大ファイル {maxFile}。マスターパスワードはローカルで鍵導出され送信されません。',
+  invitePasswordLabel: 'マスターパスワード（8文字以上）',
+  inviteCreateBtn: '専用保管庫を作成',
+  inviteResetBtn: '鍵を再設定してコード生成',
+  inviteReadyHeading: '保管庫の準備が完了しました',
+  inviteReadySub: 'まず復旧キーを保存し、QR読み取りまたはボタンから Obsidian を接続してください。',
+  recoveryKeyWarn: 'この画面で1度だけ表示され、サーバーには保存されません。必ず控えてください。',
+  inviteRegisterFailed: '登録に失敗しました',
+  landingTitle: 'デバイスペアリング - Edge Sync',
+  landingHeading: 'Obsidian を接続',
+  landingSub: 'ゼロ知識 E2EE ペアリング。鍵は URL フラグメント内に留まりサーバーへは送信されません。',
+  landingInvalidHeading: 'ペアリングコード無効',
+  landingInvalidSub: 'このリンクは無効または使用済みです。ログイン済み端末で再生成してください。',
+  landingExpiredSub: '5分間の有効期限を超過しました。ログイン済み端末で再生成してください。',
+  landingMissingKey: 'リンクにローカル鍵フラグメント（#k=）が含まれていません。完全なリンクを開いてください。',
+  landingFirstTimeTitle: '初めての方：2ステップ導入',
+  landingSwitchPlatform: 'OS切替',
+  landingMacLinuxStep1: '手順1：ターミナルで1行インストールを実行（Vault を自動検出しプラグインを有効化）',
+  landingWindowsStep1: '手順1：PowerShell で1行インストールを実行（Vault を自動検出しプラグインを有効化）',
+  landingMobileOfficialStep1: '手順1：Obsidian コミュニティプラグインから Edge Sync を導入・有効化',
+  landingMobileOfficialBtn: 'プラグイン画面を開く',
+  landingMobileBratStep1: '手順1：Obsidian で BRAT を導入し、以下のリポジトリを追加',
+  landingMobileBratOpenBtn: 'Obsidian で BRAT を開く',
+  landingMobileBratCopyRepo: 'リポジトリをコピー',
+  landingStep2Return: '手順2：Obsidian を再起動または切替後、上の「Obsidian を開いてペアリング」を押してください。',
+  landingCopyCmd: 'コマンドをコピー',
+  adminTitle: 'Edge Sync 管理',
+  adminSub: 'ゼロ知識 · 管理者 {user} · 容量と最終利用のみ閲覧可能（ノート名・内容は不可視）。',
+  statUsers: 'ユーザー',
+  statTotalUsed: '使用量 / 5GB',
+  statActiveInvites: '有効招待',
+  usersSectionTitle: 'ユーザーと容量管理',
+  usersEmpty: 'ユーザーがいません。招待リンクを作成してください。',
+  colUsername: 'ユーザー',
+  colUsageQuota: '使用量 / 上限',
+  colMaxFile: '最大ファイル',
+  colLastActive: '最終利用 (UTC)',
+  colStatus: '状態',
+  colActions: '操作',
+  btnConfig: '設定',
+  btnPairSelf: '端末ペアリング',
+  btnSelfEntry: '入口リンク',
+  btnCopiedEntry: 'コピー済み',
+  btnResetSlot: 'リセット',
+  invitesSectionTitle: '招待リンク',
+  btnNewInvite: '招待を作成',
+  invitesEmpty: '有効な招待リンクがありません。右上の「招待を作成」から発行できます。',
+  colInviteCode: 'コード',
+  colUsedLimit: '使用 / 上限',
+  colQuotaMaxFile: '容量 / 最大ファイル',
+  colExpires: '有効期限',
+  btnRevoke: '取消',
+  btnCopyLink: 'リンクコピー',
+  inactiveDetailsTitle: '失効済み履歴 ({n})',
+  inactiveDetailsSub: '期限切れまたは上限に達した招待履歴',
+  btnPruneInactive: '失効履歴を削除',
+  pruningText: '削除中...',
+  pruneFailed: '失効履歴の削除に失敗しました。',
+  revokeFailed: '招待の取消に失敗しました。',
+  pdTitle: '自分の端末をペアリング',
+  pdLoading: '5分間ペアリングコードを生成中...',
+  pdSub: 'ご自身のアカウント用にローカルで鍵を導出し、5分間ワンタイムコードを発行します。',
+  pdAccountLabel: 'アカウント',
+  pdSubmit: '5分間コードを生成',
+  pdSessionExpired: 'セッション期限切れです。マスターパスワードを再入力してください。',
+  pdWrongPassword: 'マスターパスワードが正しくありません。',
+  qdTitle: 'アカウント設定',
+  qdRefStrip: '現在使用 {used} · 全体使用 {total} / 5.00 GB 目安',
+  qdWarnBelowUsed: '現在使用量未満に設定すると新規書込が一時停止されます（既存データは削除されません）。',
+  qdQuotaLabel: '容量上限 (MB)',
+  qdMaxFileLabel: '単一ファイル上限 (MB)',
+  qdSaveBtn: '設定を保存',
+  qdSavingText: '保存中...',
+  qdSaveFailed: '保存に失敗しました。',
+  valQuotaRange: '容量上限は 1 MB 〜 5120 MB（5 GB）の範囲で指定してください。',
+  valMaxFileRange: '単一ファイル上限は 1 MB 〜 100 MB の範囲で指定してください。',
+  valMaxFileGtQuota: '単一ファイル上限は容量上限を超えられません。',
+  valDaysRange: '有効日数は 1 〜 365 日の範囲で指定してください。',
+  valUsesRange: '利用上限人数は 1 〜 100 人の範囲で指定してください。',
+  rdTitle: 'スロットリセット',
+  rdConfirmLead: 'ユーザー {user} のクラウド保管庫をリセットしますか？',
+  rdImpact1: 'クラウド上の暗号化データと履歴を全消去し、容量を即時解放します',
+  rdImpact2: '旧端末のセッショントークンを全失効させます（同期は安全に一時停止）',
+  rdImpact3: '端末ローカルのノートは一切削除せず、再設定用ワンタイムリンクを発行します',
+  rdSubmit: 'リセット実行',
+  rdSubmitting: 'リセット中...',
+  rdFailed: 'リセットに失敗しました。',
+  rdSummary: '{freed} 解放 · {sessions} 件のセッションを失効',
+  rdLinkLabel: 'ワンタイム再設定リンク（本人へ共有してください）',
+  rdCopyLink: '再設定リンクをコピー',
+  idTitle: '新規招待リンク',
+  idDaysLabel: '有効日数',
+  idUsesLabel: '利用人数',
+  idQuotaLabel: '1人あたり容量 (MB)',
+  idMaxFileLabel: '最大ファイル (MB)',
+  idSubmit: '招待リンクを発行',
+  idSubmitting: '発行中...',
+  idFailed: '招待リンクの発行に失敗しました。',
+  idResultLead: '招待リンクを発行しました。ブラウザで開いて登録するよう共有してください。',
+  idCopyLink: '招待リンクをコピー',
+  offlineTitle: 'オフライン - Edge Sync',
+  offlineHeading: 'オフラインです',
+  offlineSub: 'Edge Sync サーバーに接続できません。ネットワークを確認して再試行してください。',
+};
+
+const KO: ServerTranslations = {
+  htmlLang: 'ko',
+  appName: 'Edge Sync',
+  close: '닫기',
+  cancel: '취소',
+  done: '완료',
+  copy: '복사',
+  copied: '복사됨',
+  retry: '다시 시도',
+  logout: '로그아웃',
+  adminBadge: '관리자',
+  youBadge: '나',
+  statusActive: '정상',
+  statusResetPending: '재설정 대기',
+  statusValid: '유효',
+  statusExpired: '만료됨',
+  statusExhausted: '소진됨',
+  statusRevoked: '취소됨',
+  networkError: '네트워크 요청에 실패했습니다. 다시 시도해 주세요.',
+  cryptoError: '로컬 키 파생 또는 요청에 실패했습니다.',
+  keyCheckFailed: '마스터 비밀번호 로컬 검증에 실패했습니다.',
+  usernameLabel: '사용자 이름',
+  passwordLabel: '비밀번호',
+  masterPasswordLabel: '마스터 비밀번호',
+  confirmPasswordLabel: '마스터 비밀번호 확인',
+  passwordMismatch: '비밀번호가 일치하지 않습니다.',
+  derivingKey: '로컬에서 키 파생 중...',
+  rateLimitedWait: '대기 ({s}s)',
+  openObsidianPair: 'Obsidian 열어 페어링',
+  copyPairLink: '페어링 링크 복사',
+  copyRawCodeTitle: '원본 페어링 코드 복사',
+  copyRawCodeBtn: '코드 복사',
+  pairCountdownPrefix: '5분 일회용 코드 ({s}s 남음)',
+  pairExpiredHint: '페어링 코드가 만료되었습니다. 다시 생성해 주세요.',
+  bootTitle: 'Edge Sync 초기화',
+  bootHeading: 'Edge Sync 초기화',
+  bootSub: '관리자 계정을 최초 1회 설정합니다. 모든 키는 브라우저에서 로컬 생성되며 비밀번호는 전송되지 않습니다.',
+  bootUsernameLabel: '관리자 사용자 이름',
+  bootPasswordLabel: '마스터 비밀번호 (8자 이상)',
+  bootSubmit: '초기화 후 콘솔 열기',
+  bootDoneHeading: '초기화 완료',
+  bootDoneSub: '관리 콘솔로 이동하기 전에 일회용 복구 키를 오프라인에 보관하세요.',
+  recoveryKeyTitle: '일회용 복구 키 (Recovery Key)',
+  copyRecoveryKey: '키 복사',
+  enterAdmin: '관리 콘솔 열기',
+  bootFailed: '초기화에 실패했습니다',
+  portalTitle: 'Edge Sync',
+  portalSub: '사용자 이름과 마스터 비밀번호로 로그인하세요. 키는 로컬에서만 파생됩니다.',
+  loginBtn: '로그인',
+  loginFailed: '사용자 이름 또는 마스터 비밀번호가 올바르지 않습니다.',
+  pairCreateFailed: '페어링 코드 생성에 실패했습니다.',
+  inviteUnavailableTitle: '초대 링크 사용 불가 - Edge Sync',
+  inviteUnavailableHeading: '초대 링크를 사용할 수 없습니다',
+  inviteUnavailableDefault: '유효하지 않거나 만료된 초대 링크입니다. 관리자에게 새로 요청하세요.',
+  backHome: '홈으로',
+  inviteJoinHeading: 'Edge Sync 가입',
+  inviteResetHeading: '암호화 보관함 재초기화',
+  inviteSubQuota: '할당 용량 {quota} · 최대 파일 {maxFile}. 마스터 비밀번호는 로컬에서 키를 파생하며 서버로 전송되지 않습니다.',
+  invitePasswordLabel: '마스터 비밀번호 (8자 이상)',
+  inviteCreateBtn: '전용 암호화 보관함 생성',
+  inviteResetBtn: '키 재설정 및 코드 생성',
+  inviteReadyHeading: '보관함 준비 완료',
+  inviteReadySub: '먼저 일회용 복구 키를 저장한 뒤, QR 스캔 또는 버튼으로 Obsidian을 연결하세요.',
+  recoveryKeyWarn: '이 화면에서 단 한 번만 표시되며 서버에는 저장되지 않습니다.',
+  inviteRegisterFailed: '가입에 실패했습니다',
+  landingTitle: '기기 페어링 - Edge Sync',
+  landingHeading: 'Obsidian 연결',
+  landingSub: '영지식 E2EE 페어링입니다. 키는 URL 해시(#k=)에만 머물며 서버로 전송되지 않습니다.',
+  landingInvalidHeading: '페어링 코드 사용 불가',
+  landingInvalidSub: '유효하지 않거나 이미 사용된 링크입니다. 로그인된 기기에서 다시 생성하세요.',
+  landingExpiredSub: '5분 유효 기간이 만료되었습니다. 로그인된 기기에서 다시 생성하세요.',
+  landingMissingKey: '링크에 로컬 키 조각(#k=)이 없습니다. 전체 링크를 다시 스캔하거나 복사해 주세요.',
+  landingFirstTimeTitle: '처음이신가요? 2단계 설치',
+  landingSwitchPlatform: 'OS 전환',
+  landingMacLinuxStep1: '1단계: 터미널에서 한 줄 설치 실행 (Vault 자동 감지 및 플러그인 활성화)',
+  landingWindowsStep1: '1단계: PowerShell에서 한 줄 설치 실행 (Vault 자동 감지 및 플러그인 활성화)',
+  landingMobileOfficialStep1: '1단계: Obsidian 커뮤니티 플러그인에서 Edge Sync 설치 및 활성화',
+  landingMobileOfficialBtn: '플러그인 마켓 열기',
+  landingMobileBratStep1: '1단계: Obsidian에 BRAT 플러그인을 설치한 뒤 아래 저장소를 추가',
+  landingMobileBratOpenBtn: 'Obsidian에서 BRAT 열기',
+  landingMobileBratCopyRepo: '저장소 복사',
+  landingStep2Return: '2단계: Obsidian을 재시작하거나 전환한 뒤 위의 "Obsidian 열어 페어링"을 누르세요.',
+  landingCopyCmd: '명령어 복사',
+  adminTitle: 'Edge Sync 관리',
+  adminSub: '영지식 · 관리자 {user} · 용량과 최근 활동만 표시되며 노트 제목/내용은 볼 수 없습니다.',
+  statUsers: '사용자',
+  statTotalUsed: '사용 / 5GB',
+  statActiveInvites: '유효 초대',
+  usersSectionTitle: '사용자 및 용량 관리',
+  usersEmpty: '사용자가 없습니다. 먼저 초대 링크를 생성하세요.',
+  colUsername: '사용자',
+  colUsageQuota: '사용량 / 할당량',
+  colMaxFile: '최대 파일',
+  colLastActive: '최근 활동 (UTC)',
+  colStatus: '상태',
+  colActions: '작업',
+  btnConfig: '설정',
+  btnPairSelf: '기기 페어링',
+  btnSelfEntry: '셀프 링크',
+  btnCopiedEntry: '복사됨',
+  btnResetSlot: '슬롯 초기화',
+  invitesSectionTitle: '초대 링크',
+  btnNewInvite: '초대 생성',
+  invitesEmpty: '유효한 초대 링크가 없습니다. 오른쪽 위 "초대 생성"을 눌러 만드세요.',
+  colInviteCode: '코드',
+  colUsedLimit: '사용 / 최대',
+  colQuotaMaxFile: '할당량 / 최대 파일',
+  colExpires: '만료일',
+  btnRevoke: '취소',
+  btnCopyLink: '링크 복사',
+  inactiveDetailsTitle: '만료된 기록 ({n})',
+  inactiveDetailsSub: '만료되었거나 인원이 소진된 초대 기록',
+  btnPruneInactive: '만료 기록 삭제',
+  pruningText: '삭제 중...',
+  pruneFailed: '만료 기록 삭제에 실패했습니다.',
+  revokeFailed: '초대 취소에 실패했습니다.',
+  pdTitle: '내 기기 페어링',
+  pdLoading: '5분 페어링 코드 생성 중...',
+  pdSub: '본인 계정의 키를 로컬에서 파생하여 5분 일회용 코드를 발급합니다.',
+  pdAccountLabel: '계정',
+  pdSubmit: '5분 코드 생성',
+  pdSessionExpired: '세션이 만료되었습니다. 마스터 비밀번호를 다시 입력해 주세요.',
+  pdWrongPassword: '마스터 비밀번호가 올바르지 않습니다.',
+  qdTitle: '계정 설정',
+  qdRefStrip: '현재 사용 {used} · 전체 사용 {total} / 5.00 GB 기준',
+  qdWarnBelowUsed: '현재 사용량보다 낮게 설정하면 기존 데이터는 유지되고 새 쓰기만 일시 중지됩니다.',
+  qdQuotaLabel: '저장 공간 할당량 (MB)',
+  qdMaxFileLabel: '단일 파일 제한 (MB)',
+  qdSaveBtn: '설정 저장',
+  qdSavingText: '저장 중...',
+  qdSaveFailed: '설정 저장에 실패했습니다.',
+  valQuotaRange: '저장 공간 할당량은 1 MB ~ 5120 MB (5 GB) 사이여야 합니다.',
+  valMaxFileRange: '단일 파일 제한은 1 MB ~ 100 MB 사이여야 합니다.',
+  valMaxFileGtQuota: '단일 파일 제한은 저장 공간 할당량을 초과할 수 없습니다.',
+  valDaysRange: '유효 일수는 1 ~ 365일 사이여야 합니다.',
+  valUsesRange: '최대 인원은 1 ~ 100명 사이여야 합니다.',
+  rdTitle: '슬롯 초기화',
+  rdConfirmLead: '사용자 {user}의 클라우드 보관함을 초기화하시겠습니까?',
+  rdImpact1: '클라우드의 모든 암호화 청크와 기록을 삭제하고 공간을 즉시 확보합니다',
+  rdImpact2: '기존 기기의 모든 세션을 만료시킵니다 (동기화 안전 일시 정지)',
+  rdImpact3: '사용자 기기의 로컬 노트는 삭제하지 않으며 일회용 재설정 링크를 발급합니다',
+  rdSubmit: '초기화 확인',
+  rdSubmitting: '초기화 중...',
+  rdFailed: '초기화에 실패했습니다.',
+  rdSummary: '{freed} 확보 · {sessions}개 세션 만료됨',
+  rdLinkLabel: '일회용 재설정 링크 (본인에게 전달하세요)',
+  rdCopyLink: '재설정 링크 복사',
+  idTitle: '새 초대 링크',
+  idDaysLabel: '유효 일수',
+  idUsesLabel: '최대 인원',
+  idQuotaLabel: '1인당 할당량 (MB)',
+  idMaxFileLabel: '최대 파일 (MB)',
+  idSubmit: '초대 링크 생성',
+  idSubmitting: '생성 중...',
+  idFailed: '초대 링크 생성에 실패했습니다.',
+  idResultLead: '초대 링크가 생성되었습니다. 브라우저에서 열어 가입하도록 공유하세요.',
+  idCopyLink: '초대 링크 복사',
+  offlineTitle: '오프라인 - Edge Sync',
+  offlineHeading: '오프라인 상태입니다',
+  offlineSub: 'Edge Sync 서버에 연결할 수 없습니다. 네트워크를 확인한 뒤 다시 시도하세요.',
+};
+
+export const SERVER_TRANSLATIONS: Record<ServerLocale, ServerTranslations> = {
+  'zh-CN': ZH_CN,
+  en: EN,
+  ja: JA,
+  ko: KO,
+};
+
+export function getTranslations(locale: ServerLocale): ServerTranslations {
+  return SERVER_TRANSLATIONS[locale] ?? EN;
+}
+
+export function fmtT(template: string, vars: Record<string, string | number>): string {
+  return template.replace(/\{([a-zA-Z0-9_]+)\}/g, (_, k) =>
+    vars[k] !== undefined ? String(vars[k]) : `{${k}}`,
+  );
+}
+
+export function resolveServerLocale(input?: string | null): ServerLocale {
+  return resolveLocale(input);
+}
+
+export function detectRequestLocale(
+  request: Request,
+  cookies: Record<string, string>,
+): { locale: ServerLocale; fromQuery: boolean } {
+  const url = new URL(request.url);
+  const qLang = url.searchParams.get('lang')?.trim();
+  if (qLang) {
+    return { locale: resolveServerLocale(qLang), fromQuery: true };
+  }
+  const cookieLang = cookies[LANG_COOKIE_NAME]?.trim();
+  if (cookieLang) {
+    return { locale: resolveServerLocale(cookieLang), fromQuery: false };
+  }
+  const accept = request.headers.get('Accept-Language');
+  return { locale: resolveServerLocale(accept), fromQuery: false };
+}

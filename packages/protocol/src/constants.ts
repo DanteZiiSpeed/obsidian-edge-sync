@@ -32,8 +32,8 @@ export const DEFAULT_MAX_FILE_BYTES = 20 * 1024 * 1024;
 /** Default mobile large-attachment skip threshold: 5 MiB. */
 export const DEFAULT_MOBILE_SKIP_BYTES = 5 * 1024 * 1024;
 
-/** Device pairing code TTL: 3 minutes (180 seconds). */
-export const PAIRING_TTL_SECONDS = 180;
+/** Device pairing code TTL: 5 minutes (300 seconds). */
+export const PAIRING_TTL_SECONDS = 300;
 export const PAIRING_TTL_MS = PAIRING_TTL_SECONDS * 1000;
 
 /** Default invite link TTL: 7 days. */

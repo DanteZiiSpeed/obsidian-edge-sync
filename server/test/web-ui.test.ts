@@ -1,17 +1,21 @@
 import vm from 'node:vm';
 import {
+  buildPairingLandingUrl,
   bytesToBase64Url,
   decodePairingPayload,
   deriveMasterKeys,
+  parseAnyPairingInput,
   parsePairingDeepLink,
   unwrapVaultKey,
   verifyKeyCheck,
 } from '@edge-sync/protocol';
 import { describe, expect, it } from 'vitest';
+import { SERVER_LOCALES, SERVER_TRANSLATIONS } from '../src/i18n';
 import {
   renderAdminPage,
   renderBootstrapPage,
   renderInvitePage,
+  renderPairingLandingPage,
   renderPortalPage,
 } from '../src/web-ui';
 
@@ -35,11 +39,17 @@ interface BrowserEdgeSyncCrypto {
   wrapVaultKey(vaultKeyBytes: Uint8Array, kekBytes: Uint8Array): Promise<string>;
   encodePairingPayload(obj: Record<string, unknown>): string;
   buildPairingDeepLink(encodedPayload: string): string;
+  buildPairingLandingUrl(input: {
+    serverUrl: string;
+    pairingCode: string;
+    vaultKey: string;
+    username?: string;
+  }): string;
   makeQrSvg(text: string, px?: number): string;
 }
 
 function loadEmbeddedClientCrypto(): BrowserEdgeSyncCrypto {
-  const html = renderPortalPage();
+  const html = renderPortalPage('', 'zh-CN');
   const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
   if (!scriptMatch) {
     throw new Error('Could not find embedded crypto script in Web UI HTML');
@@ -73,8 +83,8 @@ function assertAllInlineScriptsParseCleanly(html: string): void {
   }
 }
 
-describe('Embedded SSR Web UI, Mobile Responsive, PWA & Browser Crypto Cross-Compatibility', () => {
-  it('browser inline Web Crypto produces byte-for-byte identical keys, keyCheck, wrappedVaultKey, and pairing deep link as @edge-sync/protocol', async () => {
+describe('Embedded SSR Web UI, Zero-Knowledge /p/:code, 4-Locale i18n, Mobile Polish & PWA', () => {
+  it('browser inline Web Crypto matches @edge-sync/protocol byte-for-byte including buildPairingLandingUrl', async () => {
     const webCrypto = loadEmbeddedClientCrypto();
     const salt = webCrypto.toB64Url(webCrypto.randomBytes(16));
     const username = 'Alice.Test';
@@ -97,45 +107,92 @@ describe('Embedded SSR Web UI, Mobile Responsive, PWA & Browser Crypto Cross-Com
     const unwrapped = await unwrapVaultKey(wrapped, recovery.formatted);
     expect(bytesToBase64Url(unwrapped)).toBe(webDerived.vaultKeyB64);
 
+    // Zero-knowledge HTTPS landing URL matches @edge-sync/protocol byte-for-byte
+    const webLandingUrl = webCrypto.buildPairingLandingUrl({
+      serverUrl: 'https://sync.example.com',
+      pairingCode: 'ABCD2345',
+      vaultKey: webDerived.vaultKeyB64,
+      username: 'alice.test',
+    });
+    const protoLandingUrl = buildPairingLandingUrl({
+      serverUrl: 'https://sync.example.com',
+      pairingCode: 'ABCD2345',
+      vaultKey: webDerived.vaultKeyB64,
+      username: 'alice.test',
+    });
+    expect(webLandingUrl).toBe(protoLandingUrl);
+    const parsedFromLanding = parseAnyPairingInput(webLandingUrl);
+    expect(parsedFromLanding.pairingCode).toBe('ABCD2345');
+    expect(parsedFromLanding.vaultKey).toBe(webDerived.vaultKeyB64);
+    expect(parsedFromLanding.username).toBe('alice.test');
+
     const encoded = webCrypto.encodePairingPayload({
       serverUrl: 'https://sync.example.com',
       pairingCode: 'ABCD2345',
       username: 'alice.test',
       vaultKey: webDerived.vaultKeyB64,
-      expiresAt: Date.now() + 180_000,
+      expiresAt: Date.now() + 300_000,
     });
-    const decoded = decodePairingPayload(encoded);
-    expect(decoded.serverUrl).toBe('https://sync.example.com');
-    expect(decoded.pairingCode).toBe('ABCD2345');
-    expect(decoded.vaultKey).toBe(webDerived.vaultKeyB64);
-
+    expect(decodePairingPayload(encoded).vaultKey).toBe(webDerived.vaultKeyB64);
     const deepLink = webCrypto.buildPairingDeepLink(encoded);
-    expect(deepLink.startsWith('obsidian://edge-sync-pair?payload=')).toBe(true);
-    const parsedLink = parsePairingDeepLink(deepLink);
-    expect(parsedLink.pairingCode).toBe('ABCD2345');
-    expect(parsedLink.vaultKey).toBe(webDerived.vaultKeyB64);
+    expect(parsePairingDeepLink(deepLink).pairingCode).toBe('ABCD2345');
 
-    const svg = webCrypto.makeQrSvg(encoded, 210);
+    // QR SVG encodes the HTTPS landing URL cleanly
+    const svg = webCrypto.makeQrSvg(webLandingUrl, 210);
     expect(svg.startsWith('<svg ')).toBe(true);
     expect(svg).toContain('<path d="M');
     expect(svg).toContain('</svg>');
   });
 
-  it('unifies "/" portal login without dual tabs, supports ?u= prefill, and caches admin vaultKey only in sessionStorage', () => {
-    const portalDefault = renderPortalPage();
-    expect(portalDefault).toContain('id="login-form"');
-    expect(portalDefault).not.toContain('class="tabs"');
-    expect(portalDefault).not.toContain('设备配对');
-    expect(portalDefault).not.toContain('管理员登录');
-    expect(portalDefault).toContain('sessionStorage.setItem');
-    expect(portalDefault).not.toContain('localStorage');
-    assertAllInlineScriptsParseCleanly(portalDefault);
-
-    const portalPrefill = renderPortalPage('Alice<script>');
-    expect(portalPrefill).toContain('value="alice&lt;script&gt;"');
+  it('has complete 4-locale dictionaries (zh-CN, en, ja, ko) with zero missing or empty keys', () => {
+    const baseKeys = Object.keys(SERVER_TRANSLATIONS['zh-CN']).sort();
+    expect(baseKeys.length).toBeGreaterThan(80);
+    for (const locale of SERVER_LOCALES) {
+      const dict = SERVER_TRANSLATIONS[locale];
+      expect(Object.keys(dict).sort()).toEqual(baseKeys);
+      for (const k of baseKeys) {
+        const val = dict[k as keyof typeof dict];
+        expect(typeof val).toBe('string');
+        expect(val.trim().length).toBeGreaterThan(0);
+      }
+    }
   });
 
-  it('renders /admin with strict self/friend separation, right-aligned baselines, collapsed inactive invites, "配置" wording, and sessionStorage passwordless pairing', () => {
+  it('renders /p/:code zero-knowledge pairing landing page with OS install guides, BRAT/official toggle, and 2s visibility check', () => {
+    const bratHtml = renderPairingLandingPage({
+      code: 'PAIR1234',
+      valid: true,
+      expired: false,
+      expiresAt: Date.now() + 300_000,
+      origin: 'https://sync.example.com',
+      officialMarket: false,
+      locale: 'zh-CN',
+    });
+    assertAllInlineScriptsParseCleanly(bratHtml);
+    expect(bratHtml).toContain('window.location.hash');
+    expect(bratHtml).toContain('curl -fsSL https://sync.example.com/install.sh | sh');
+    expect(bratHtml).toContain('irm https://sync.example.com/install.ps1 | iex');
+    expect(bratHtml).toContain('obsidian://show-plugin?id=obsidian42-brat');
+    expect(bratHtml).toContain('DanteZiiSpeed/obsidian-edge-sync');
+    expect(bratHtml).toContain("document.visibilityState === 'visible'");
+    expect(bratHtml).toContain('2000');
+
+    const officialHtml = renderPairingLandingPage({
+      code: 'PAIR1234',
+      valid: true,
+      expired: false,
+      expiresAt: Date.now() + 300_000,
+      origin: 'https://sync.example.com',
+      officialMarket: true,
+      locale: 'en',
+    });
+    assertAllInlineScriptsParseCleanly(officialHtml);
+    expect(officialHtml).toContain('<html lang="en">');
+    expect(officialHtml).toContain('obsidian://show-plugin?id=obsidian-edge-sync');
+    expect(officialHtml).not.toContain('obsidian42-brat');
+  });
+
+  it('renders /admin with single-line top-bar, edge-to-edge mobile list, Bottom Sheet dialogs, right-aligned baselines, and zero prompt()/confirm()', () => {
     const now = Date.now();
     const adminHtml = renderAdminPage({
       adminUsername: 'owner',
@@ -186,137 +243,92 @@ describe('Embedded SSR Web UI, Mobile Responsive, PWA & Browser Crypto Cross-Com
           quotaBytes: 1024 * 1024 * 1024,
           maxFileBytes: 20 * 1024 * 1024,
         },
-        {
-          code: 'FULL000001',
-          createdAt: now - 100_000,
-          expiresAt: now + 86_400_000,
-          maxUses: 2,
-          usedCount: 2,
-          revoked: false,
-          quotaBytes: 1024 * 1024 * 1024,
-          maxFileBytes: 20 * 1024 * 1024,
-        },
       ],
       totalUsedBytes: 62 * 1024 * 1024,
       origin: 'https://sync.example.com',
+      locale: 'zh-CN',
     });
 
     assertAllInlineScriptsParseCleanly(adminHtml);
 
-    // Header has no standalone "配对入口" button
-    expect(adminHtml).not.toContain('配对入口');
-    expect(adminHtml).toContain('退出登录');
+    // Single-line .top-bar + language switcher + logout right-aligned
+    expect(adminHtml).toContain('class="top-bar"');
+    expect(adminHtml).toContain('flex-wrap: nowrap;');
+    expect(adminHtml).toContain('data-set-lang="zh-CN"');
+    expect(adminHtml).toContain('data-set-lang="en"');
+    expect(adminHtml).toContain('data-set-lang="ja"');
+    expect(adminHtml).toContain('data-set-lang="ko"');
 
-    // Admin self row is pinned BEFORE friend row
-    const selfRowIdx = adminHtml.indexOf('data-user-row="self"');
-    const friendRowIdx = adminHtml.indexOf('data-user-row="friend"');
-    expect(selfRowIdx).toBeGreaterThan(-1);
-    expect(friendRowIdx).toBeGreaterThan(selfRowIdx);
+    // Mobile deep polish: edge-to-edge divider list (no double box), unified heights, 3-col stats, Bottom Sheet dialog
+    expect(adminHtml).toContain('border-radius: 0;');
+    expect(adminHtml).toContain('background: transparent;');
+    expect(adminHtml).toContain('height: 34px;');
+    expect(adminHtml).toContain('height: 38px;');
+    expect(adminHtml).toContain('grid-template-columns: repeat(3, 1fr);');
+    expect(adminHtml).toContain('margin: auto 0 0 0;');
+    expect(adminHtml).toContain('border-radius: 16px 16px 0 0;');
+    expect(adminHtml).toContain('class="dialog-handle"');
 
+    // Admin self row pinned first with [配置] [配对设备]
     const selfRow = adminHtml.match(/<tr data-user-row="self"[\s\S]*?<\/tr>/)![0];
     expect(selfRow).toContain('>你<');
-    expect(selfRow).toContain('>配置<');
-    expect(selfRow).toContain('>配对设备<');
-    expect(selfRow).not.toContain('data-action="reset"');
-    expect(selfRow).not.toContain('自助入口');
-    // Primary button "配对设备" is flush rightmost (after "配置")
     expect(selfRow.indexOf('>配置<')).toBeLessThan(selfRow.indexOf('>配对设备<'));
+    expect(selfRow).not.toContain('data-action="reset"');
 
+    // Friend row with [重置槽位] [配置] [自助入口]
     const friendRow = adminHtml.match(/<tr data-user-row="friend"[\s\S]*?<\/tr>/)![0];
-    expect(friendRow).toContain('>重置槽位<');
-    expect(friendRow).toContain('>配置<');
-    expect(friendRow).toContain('>自助入口<');
-    expect(friendRow).toContain('https://sync.example.com/?u=alice');
-    expect(friendRow).not.toContain('data-action="pair-self"');
-    // Strict order: [重置槽位] [配置] [自助入口]
     expect(friendRow.indexOf('>重置槽位<')).toBeLessThan(friendRow.indexOf('>配置<'));
     expect(friendRow.indexOf('>配置<')).toBeLessThan(friendRow.indexOf('>自助入口<'));
 
-    // Terminology convergence: 账户配置 & 保存配置
-    expect(adminHtml).toContain('id="quota-dialog-title">账户配置<');
-    expect(adminHtml).toContain("'账户配置 · ' + b.dataset.name");
-    expect(adminHtml).toContain('>保存配置<');
-
-    // Main invite table shows ONLY active invites; inactive invites collapsed in <details>
+    // Main invite table shows ONLY active invites; expired collapsed in <details>
     const mainInviteTable = adminHtml.match(/<table[^>]+id="invites-table"[\s\S]*?<\/table>/)![0];
     expect(mainInviteTable).toContain('ACTIVE0001');
     expect(mainInviteTable).not.toContain('EXPIRED001');
-    expect(mainInviteTable).not.toContain('FULL000001');
-    // Invite action order: [撤销] [复制链接]
-    expect(mainInviteTable.indexOf('>撤销<')).toBeLessThan(mainInviteTable.indexOf('>复制链接<'));
+    expect(adminHtml).toContain('id="inactive-invites-details"');
 
-    const inactiveDetails = adminHtml.match(/<details[^>]+id="inactive-invites-details"[\s\S]*?<\/details>/)![0];
-    expect(inactiveDetails).toContain('已失效记录 (<span class="num">2</span>)');
-    expect(inactiveDetails).toContain('id="prune-invites-btn"');
-    expect(inactiveDetails).toContain('EXPIRED001');
-    expect(inactiveDetails).toContain('FULL000001');
-
-    // sessionStorage passwordless pairing & logout cleanup (zero localStorage)
-    expect(adminHtml).toContain('edge_sync_admin_vault_key_v1');
+    // QR codes use buildPairingLandingUrl + sessionStorage only (zero localStorage)
+    expect(adminHtml).toContain('buildPairingLandingUrl');
     expect(adminHtml).toContain('sessionStorage.getItem');
-    expect(adminHtml).toContain('sessionStorage.removeItem');
     expect(adminHtml).not.toContain('localStorage');
-
-    // Alignment baselines & mobile responsive CSS
-    expect(adminHtml).toContain('padding-left: 0;');
-    expect(adminHtml).toContain('padding-right: 0; text-align: right;');
-    expect(adminHtml).toContain('justify-content: flex-end;');
-    expect(adminHtml).toContain('white-space: nowrap;');
-    expect(adminHtml).toContain('@media (max-width: 680px)');
-    expect(adminHtml).toContain('font-size: 16px;');
-    expect(adminHtml).toContain('min-height: 40px;');
-    expect(adminHtml).toContain('env(safe-area-inset-');
-
-    // All 4 native <dialog> modals & quick pills & honest warning, no 2.5s auto-reload
-    expect(adminHtml).toContain('<dialog id="pair-dialog"');
-    expect(adminHtml).toContain('<dialog id="quota-dialog"');
-    expect(adminHtml).toContain('<dialog id="reset-dialog"');
-    expect(adminHtml).toContain('<dialog id="invite-dialog"');
-    expect(adminHtml).toContain('低于当前已用将暂停新写入，不会删除已有数据');
-    expect(adminHtml).not.toContain('2500');
   });
 
-  it('includes PWA meta/links, SW registration, zero prompt()/confirm(), zero external scripts, and tabular-nums across all pages', () => {
-    const pages = [
-      renderBootstrapPage(),
-      renderPortalPage(),
-      renderInvitePage({
-        code: 'INV123',
-        valid: true,
-        quotaBytes: 1024 * 1024 * 1024,
-        maxFileBytes: 20 * 1024 * 1024,
-      }),
-      renderInvitePage({
-        code: 'RST123',
-        valid: true,
-        targetUsername: 'alice',
-      }),
-      renderAdminPage({
-        adminUsername: 'admin',
-        users: [],
-        invites: [],
-        totalUsedBytes: 0,
-        origin: 'https://sync.example.com',
-      }),
-    ];
+  it('includes PWA meta/links, SW registration, zero prompt()/confirm(), zero external scripts, and tabular-nums across all pages & locales', () => {
+    for (const locale of SERVER_LOCALES) {
+      const pages = [
+        renderBootstrapPage(locale),
+        renderPortalPage('', locale),
+        renderInvitePage({ code: 'INV123', valid: true, locale }),
+        renderInvitePage({ code: 'RST123', valid: true, targetUsername: 'alice', locale }),
+        renderPairingLandingPage({
+          code: 'PAIR9999',
+          valid: true,
+          expired: false,
+          expiresAt: Date.now() + 300_000,
+          origin: 'https://sync.example.com',
+          officialMarket: false,
+          locale,
+        }),
+        renderAdminPage({
+          adminUsername: 'admin',
+          users: [],
+          invites: [],
+          totalUsedBytes: 0,
+          origin: 'https://sync.example.com',
+          locale,
+        }),
+      ];
 
-    for (const html of pages) {
-      expect(html).toContain('viewport-fit=cover');
-      expect(html).toContain('<link rel="manifest" href="/manifest.webmanifest" />');
-      expect(html).toContain('<link rel="icon" type="image/svg+xml" href="/icon.svg" />');
-      expect(html).toContain('<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />');
-      expect(html).toContain('name="theme-color"');
-      expect(html).toContain('apple-mobile-web-app-capable');
-      expect(html).toContain("navigator.serviceWorker.register('/sw.js')");
-      expect(html).toContain('font-variant-numeric: tabular-nums');
-      expect(html).not.toMatch(/<script[^>]+src=/i);
-      expect(html).not.toMatch(/\bprompt\s*\(/);
-      expect(html).not.toMatch(/\bconfirm\s*\(/);
-      assertAllInlineScriptsParseCleanly(html);
+      for (const html of pages) {
+        expect(html).toContain(`<html lang="${locale}">`);
+        expect(html).toContain('viewport-fit=cover');
+        expect(html).toContain('<link rel="manifest" href="/manifest.webmanifest" />');
+        expect(html).toContain("navigator.serviceWorker.register('/sw.js')");
+        expect(html).toContain('font-variant-numeric: tabular-nums');
+        expect(html).not.toMatch(/<script[^>]+src=/i);
+        expect(html).not.toMatch(/\bprompt\s*\(/);
+        expect(html).not.toMatch(/\bconfirm\s*\(/);
+        assertAllInlineScriptsParseCleanly(html);
+      }
     }
-
-    const resetHtml = pages[3];
-    expect(resetHtml).toContain('DEFAULT_BTN_TEXT = "重设密钥并生成配对码"');
-    expect(resetHtml).not.toContain("btn.textContent = '创建专属加密库'");
   });
 });

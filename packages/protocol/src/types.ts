@@ -26,6 +26,7 @@ export interface ApiErrorResponse {
   error: {
     code: ApiErrorCode;
     message: string;
+    retryAfterSeconds?: number;
     details?: Record<string, unknown>;
   };
 }
@@ -144,7 +145,7 @@ export interface ReinitVaultResponse {
   deviceId: string;
 }
 
-/** POST /api/pairing/create (authenticated device creates 3-minute short pairing code) */
+/** POST /api/pairing/create (authenticated device creates 5-minute short pairing code) */
 export interface CreatePairingRequest {
   deviceName?: string;
   /** Optional opaque client-encrypted payload carried through pairing exchange. */

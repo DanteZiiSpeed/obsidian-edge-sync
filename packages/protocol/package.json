@@ -1,6 +1,6 @@
 {
   "name": "@edge-sync/protocol",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "description": "Shared zero-knowledge E2EE crypto, chunking, 3-way merge, path rules, and sync protocol contracts for Obsidian Edge Sync.",
   "main": "./dist/index.js",

@@ -22,20 +22,20 @@ export class ConflictModal extends Modal {
     const { contentEl } = this;
     contentEl.empty();
 
-    contentEl.createEl("h3", { text: "文件冲突处理" });
+    contentEl.createEl("h3", { text: this.controller.t("conflict.title") });
     const conflicts = this.controller.getSyncState().conflicts;
 
     if (conflicts.length === 0) {
       contentEl.createEl("p", {
         cls: "edge-sync-panel-scope",
-        text: "当前没有待处理的冲突文件。",
+        text: this.controller.t("conflict.empty"),
       });
       return;
     }
 
     contentEl.createEl("p", {
       cls: "edge-sync-panel-scope",
-      text: "同行编辑或二进制并发修改已分别保留在原文件与冲突副本中，请对比后确认处理。",
+      text: this.controller.t("conflict.desc"),
     });
 
     const list = contentEl.createDiv({ cls: "edge-sync-conflict-list" });
@@ -44,31 +44,40 @@ export class ConflictModal extends Modal {
       card.createDiv({ text: item.originalPath });
       card.createDiv({
         cls: "edge-sync-conflict-paths edge-sync-tabular",
-        text: `冲突副本：${item.conflictPath} · ${formatTimestamp(item.detectedAt)}`,
+        text: this.controller.t("conflict.copyMeta", {
+          path: item.conflictPath,
+          time: formatTimestamp(item.detectedAt),
+        }),
       });
 
       const actions = card.createDiv({ cls: "edge-sync-conflict-actions" });
 
-      const openOrigBtn = actions.createEl("button", { text: "打开原文件" });
+      const openOrigBtn = actions.createEl("button", {
+        text: this.controller.t("conflict.openOriginal"),
+      });
       openOrigBtn.addEventListener("click", () => {
         void this.controller.openFileInWorkspace(item.originalPath);
       });
 
-      const openConflictBtn = actions.createEl("button", { text: "打开冲突副本" });
+      const openConflictBtn = actions.createEl("button", {
+        text: this.controller.t("conflict.openCopy"),
+      });
       openConflictBtn.addEventListener("click", () => {
         void this.controller.openFileInWorkspace(item.conflictPath);
       });
 
       const deleteCopyBtn = actions.createEl("button", {
         cls: "mod-cta",
-        text: "已合并，删除冲突副本",
+        text: this.controller.t("conflict.deleteCopy"),
       });
       deleteCopyBtn.addEventListener("click", async () => {
         await this.controller.resolveConflict(item, "delete_conflict_copy");
         this.render();
       });
 
-      const keepBothBtn = actions.createEl("button", { text: "保留两份并忽略提醒" });
+      const keepBothBtn = actions.createEl("button", {
+        text: this.controller.t("conflict.keepBoth"),
+      });
       keepBothBtn.addEventListener("click", async () => {
         await this.controller.resolveConflict(item, "keep_both");
         this.render();

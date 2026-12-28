@@ -3,29 +3,32 @@ import type { SyncStatusState } from "../types";
 import type { PluginUIController } from "./controller";
 import { getLargePanelIconSvg, getStatusIconSvg } from "./icons";
 
-function buildTooltip(status: SyncStatusState): string {
+function buildTooltip(status: SyncStatusState, controller: PluginUIController): string {
   switch (status.phase) {
     case "unpaired":
-      return "Edge Sync：未连接";
+      return controller.t("status.tip.unpaired");
     case "idle":
-      return "Edge Sync";
+      return controller.t("status.tip.idle");
     case "syncing":
       if (status.progress && status.progress.totalChunks > 0) {
-        return `正在同步 · 分块 ${status.progress.completedChunks} / ${status.progress.totalChunks}`;
+        return controller.t("status.tip.syncingChunks", {
+          completed: status.progress.completedChunks,
+          total: status.progress.totalChunks,
+        });
       }
-      return "正在同步";
+      return controller.t("status.tip.syncing");
     case "offline":
-      return "已离线，等待网络恢复";
+      return controller.t("status.tip.offline");
     case "conflict":
-      return `存在 ${status.conflictCount} 处文件冲突`;
+      return controller.t("status.tip.conflict", { count: status.conflictCount });
     case "quota_exceeded":
-      return "云端空间已满，同步已暂停";
+      return controller.t("status.tip.quotaExceeded");
     case "auth_revoked":
-      return "会话已失效，需要重新连接";
+      return controller.t("status.tip.authRevoked");
     case "password_error":
-      return "主密码校验失败";
+      return controller.t("status.tip.passwordError");
     case "error":
-      return status.title || "同步异常";
+      return status.title || controller.t("status.tip.error");
   }
 }
 
@@ -40,9 +43,9 @@ function getPanelCopy(status: SyncStatusState, controller: PluginUIController, c
   switch (status.phase) {
     case "unpaired":
       return {
-        title: "尚未连接同步服务",
-        scope: "当前笔记仅保存在本设备，连接后将开启端到端加密同步。",
-        primaryLabel: "前往连接",
+        title: controller.t("panel.unpaired.title"),
+        scope: controller.t("panel.unpaired.scope"),
+        primaryLabel: controller.t("panel.unpaired.action"),
         primaryAction: () => {
           close();
           controller.openSettings();
@@ -50,9 +53,9 @@ function getPanelCopy(status: SyncStatusState, controller: PluginUIController, c
       };
     case "offline":
       return {
-        title: "网络已断开",
-        scope: "本地编辑不受影响，待网络恢复后将自动补同步未上传的变更。",
-        primaryLabel: "立即重试",
+        title: controller.t("panel.offline.title"),
+        scope: controller.t("panel.offline.scope"),
+        primaryLabel: controller.t("panel.offline.action"),
         primaryAction: () => {
           close();
           void controller.triggerSyncNow();
@@ -60,9 +63,9 @@ function getPanelCopy(status: SyncStatusState, controller: PluginUIController, c
       };
     case "conflict":
       return {
-        title: `发现 ${status.conflictCount} 处编辑冲突`,
-        scope: "已完整保留双方内容并生成冲突副本，未丢失任何文字。",
-        primaryLabel: "处理冲突",
+        title: controller.t("panel.conflict.title", { count: status.conflictCount }),
+        scope: controller.t("panel.conflict.scope"),
+        primaryLabel: controller.t("panel.conflict.action"),
         primaryAction: () => {
           close();
           controller.openConflictModal();
@@ -70,9 +73,9 @@ function getPanelCopy(status: SyncStatusState, controller: PluginUIController, c
       };
     case "quota_exceeded":
       return {
-        title: "云端空间已达上限",
-        scope: status.scope || "新变更暂未上传，已同步的历史笔记不受影响。",
-        primaryLabel: "查看空间与设置",
+        title: controller.t("panel.quota.title"),
+        scope: status.scope || controller.t("panel.quota.scope"),
+        primaryLabel: controller.t("panel.quota.action"),
         primaryAction: () => {
           close();
           controller.openSettings();
@@ -80,9 +83,9 @@ function getPanelCopy(status: SyncStatusState, controller: PluginUIController, c
       };
     case "auth_revoked":
       return {
-        title: "设备授权已失效",
-        scope: status.scope || "同步已暂停，本地笔记完全保留。请重新配对或登录以继续同步。",
-        primaryLabel: "重新连接",
+        title: controller.t("panel.authRevoked.title"),
+        scope: status.scope || controller.t("panel.authRevoked.scope"),
+        primaryLabel: controller.t("panel.authRevoked.action"),
         primaryAction: () => {
           close();
           controller.openSettings();
@@ -90,9 +93,9 @@ function getPanelCopy(status: SyncStatusState, controller: PluginUIController, c
       };
     case "password_error":
       return {
-        title: "主密码校验未通过",
-        scope: "已阻止解密以避免乱码，请核对主密码或重新配对。",
-        primaryLabel: "前往设置",
+        title: controller.t("panel.passwordError.title"),
+        scope: status.scope || controller.t("panel.passwordError.scope"),
+        primaryLabel: controller.t("panel.passwordError.action"),
         primaryAction: () => {
           close();
           controller.openSettings();
@@ -100,9 +103,9 @@ function getPanelCopy(status: SyncStatusState, controller: PluginUIController, c
       };
     case "error":
       return {
-        title: status.title || "同步暂时中断",
-        scope: status.scope || "本地文件安全无损，可稍后重试。",
-        primaryLabel: "立即重试",
+        title: status.title || controller.t("panel.error.title"),
+        scope: status.scope || controller.t("panel.error.scope"),
+        primaryLabel: controller.t("panel.error.action"),
         primaryAction: () => {
           close();
           void controller.triggerSyncNow();
@@ -110,12 +113,17 @@ function getPanelCopy(status: SyncStatusState, controller: PluginUIController, c
       };
     case "syncing":
       return {
-        title: "正在同步",
+        title: controller.t("panel.syncing.title"),
         scope:
           status.progress && status.progress.totalChunks > 0
-            ? `正在传输加密分块（${status.progress.completedChunks} / ${status.progress.totalChunks}），文件 ${status.progress.completedFiles} / ${status.progress.totalFiles}。`
-            : "正在检查远端增量变更。",
-        primaryLabel: "打开同步设置",
+            ? controller.t("panel.syncing.scopeChunks", {
+                completedChunks: status.progress.completedChunks,
+                totalChunks: status.progress.totalChunks,
+                completedFiles: status.progress.completedFiles,
+                totalFiles: status.progress.totalFiles,
+              })
+            : controller.t("panel.syncing.scopeIdle"),
+        primaryLabel: controller.t("panel.syncing.action"),
         primaryAction: () => {
           close();
           controller.openSettings();
@@ -124,9 +132,9 @@ function getPanelCopy(status: SyncStatusState, controller: PluginUIController, c
     case "idle":
     default:
       return {
-        title: "已保持同步",
-        scope: "当前 Vault 与云端状态一致，无待处理异常。",
-        primaryLabel: "打开同步设置",
+        title: controller.t("panel.idle.title"),
+        scope: controller.t("panel.idle.scope"),
+        primaryLabel: controller.t("panel.idle.action"),
         primaryAction: () => {
           close();
           controller.openSettings();
@@ -141,7 +149,8 @@ function getPanelCopy(status: SyncStatusState, controller: PluginUIController, c
  */
 export class StatusPanelModal extends Modal {
   private readonly controller: PluginUIController;
-  private unsubscribe: (() => void) | null = null;
+  private unsubscribeStatus: (() => void) | null = null;
+  private unsubscribeLocale: (() => void) | null = null;
 
   constructor(controller: PluginUIController) {
     super(controller.app);
@@ -150,14 +159,19 @@ export class StatusPanelModal extends Modal {
 
   onOpen(): void {
     this.render(this.controller.getStatus());
-    this.unsubscribe = this.controller.onStatusChange((status) => {
+    this.unsubscribeStatus = this.controller.onStatusChange((status) => {
       this.render(status);
+    });
+    this.unsubscribeLocale = this.controller.onLocaleChange(() => {
+      this.render(this.controller.getStatus());
     });
   }
 
   onClose(): void {
-    this.unsubscribe?.();
-    this.unsubscribe = null;
+    this.unsubscribeStatus?.();
+    this.unsubscribeStatus = null;
+    this.unsubscribeLocale?.();
+    this.unsubscribeLocale = null;
     this.contentEl.empty();
   }
 
@@ -183,7 +197,12 @@ export class StatusPanelModal extends Modal {
     if (status.phase === "syncing" && status.progress && status.progress.totalChunks > 0) {
       wrap.createDiv({
         cls: "edge-sync-panel-progress edge-sync-tabular",
-        text: `已传分块 ${status.progress.completedChunks} / ${status.progress.totalChunks} · 文件 ${status.progress.completedFiles} / ${status.progress.totalFiles}`,
+        text: this.controller.t("panel.syncing.progress", {
+          completedChunks: status.progress.completedChunks,
+          totalChunks: status.progress.totalChunks,
+          completedFiles: status.progress.completedFiles,
+          totalFiles: status.progress.totalFiles,
+        }),
       });
     }
 
@@ -204,7 +223,8 @@ export class StatusPanelModal extends Modal {
 export class StatusIndicator {
   private readonly controller: PluginUIController;
   private readonly element: HTMLElement;
-  private unsubscribe: (() => void) | null = null;
+  private unsubscribeStatus: (() => void) | null = null;
+  private unsubscribeLocale: (() => void) | null = null;
 
   constructor(controller: PluginUIController, hostEl: HTMLElement) {
     this.controller = controller;
@@ -225,18 +245,23 @@ export class StatusIndicator {
     });
 
     this.render(this.controller.getStatus());
-    this.unsubscribe = this.controller.onStatusChange((status) => this.render(status));
+    this.unsubscribeStatus = this.controller.onStatusChange((status) => this.render(status));
+    this.unsubscribeLocale = this.controller.onLocaleChange(() =>
+      this.render(this.controller.getStatus())
+    );
   }
 
   private render(status: SyncStatusState): void {
     this.element.innerHTML = getStatusIconSvg(status.phase);
-    const tip = buildTooltip(status);
+    const tip = buildTooltip(status, this.controller);
     this.element.setAttribute("aria-label", tip);
     this.element.setAttribute("title", tip);
   }
 
   destroy(): void {
-    this.unsubscribe?.();
-    this.unsubscribe = null;
+    this.unsubscribeStatus?.();
+    this.unsubscribeStatus = null;
+    this.unsubscribeLocale?.();
+    this.unsubscribeLocale = null;
   }
 }

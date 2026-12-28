@@ -1,5 +1,5 @@
 import { Platform, Plugin, TFile, type Menu, type TAbstractFile } from "obsidian";
-import { DEEP_LINK_ACTION } from "@edge-sync/protocol";
+import { DEEP_LINK_ACTION, type SupportedLocale } from "@edge-sync/protocol";
 import { EdgeSyncApiClient } from "./api-client";
 import {
   createDevicePairingSession,
@@ -9,6 +9,7 @@ import {
   type AuthSessionCredentials,
 } from "./auth";
 import { bytesToUtf8 } from "./format";
+import { resolveActiveLocale, translate, type I18nKey } from "./i18n";
 import { RealtimeClient } from "./realtime";
 import { isTextFilePath, SyncEngine } from "./sync-engine";
 import {
@@ -41,10 +42,26 @@ export default class EdgeSyncPlugin extends Plugin implements PluginUIController
   private statusIndicator: StatusIndicator | null = null;
   private settingTab: EdgeSyncSettingTab | null = null;
   private readonly statusListeners = new Set<(status: SyncStatusState) => void>();
+  private readonly localeListeners = new Set<() => void>();
   private obsidianPollTimer: number | null = null;
 
   get isMobile(): boolean {
     return Platform.isMobile;
+  }
+
+  getLocale(): SupportedLocale {
+    return resolveActiveLocale(this.syncSettings?.language);
+  }
+
+  t(key: I18nKey, params?: Record<string, string | number>): string {
+    return translate(this.getLocale(), key, params);
+  }
+
+  onLocaleChange(listener: () => void): () => void {
+    this.localeListeners.add(listener);
+    return () => {
+      this.localeListeners.delete(listener);
+    };
   }
 
   async onload(): Promise<void> {
@@ -87,22 +104,27 @@ export default class EdgeSyncPlugin extends Plugin implements PluginUIController
     this.registerObsidianProtocolHandler(DEEP_LINK_ACTION, async (params) => {
       try {
         await this.applyCredentials(
-          await redeemPairingPayload(this.api, params, this.syncSettings.deviceName)
+          await redeemPairingPayload(
+            this.api,
+            params,
+            this.syncSettings.deviceName,
+            this.getLocale()
+          )
         );
         this.settingTab?.display();
       } catch (err) {
         if (err instanceof PasswordCheckError) {
           this.emitCustomStatus({
             phase: "password_error",
-            title: "主密码或密钥校验失败",
+            title: this.t("panel.passwordError.title"),
             scope: err.message,
             conflictCount: this.syncState.conflicts.length,
           });
         } else {
           this.emitCustomStatus({
             phase: "error",
-            title: "配对失败",
-            scope: err instanceof Error ? err.message : "配对链接无效或已过期。",
+            title: this.t("error.pairingFailedTitle"),
+            scope: err instanceof Error ? err.message : this.t("error.pairingFailedScope"),
             conflictCount: this.syncState.conflicts.length,
           });
         }
@@ -139,13 +161,13 @@ export default class EdgeSyncPlugin extends Plugin implements PluginUIController
       })
     );
 
-    // 5. On-demand "查看同步历史": ONLY in file context menu & Command Palette (zero main-UI buttons)
+    // 5. On-demand "View sync history": ONLY in file context menu & Command Palette (zero main-UI buttons)
     this.registerEvent(
       this.app.workspace.on("file-menu", (menu: Menu, file: TAbstractFile) => {
         if (!(file instanceof TFile) || !isPaired(this.syncSettings)) return;
         menu.addItem((item) => {
           item
-            .setTitle("查看同步历史")
+            .setTitle(this.t("history.menuTitle"))
             .setIcon("history")
             .onClick(() => {
               new FileHistoryModal(this, file.path).open();
@@ -156,7 +178,7 @@ export default class EdgeSyncPlugin extends Plugin implements PluginUIController
 
     this.addCommand({
       id: "view-file-sync-history",
-      name: "查看当前文件同步历史",
+      name: this.t("history.commandName"),
       checkCallback: (checking: boolean) => {
         const activeFile = this.app.workspace.getActiveFile();
         if (!activeFile || !isPaired(this.syncSettings)) return false;
@@ -169,7 +191,11 @@ export default class EdgeSyncPlugin extends Plugin implements PluginUIController
 
     // 6. Mobile & Desktop resume listeners: instant silent WS reconnect + incremental pull
     this.registerDomEvent(document, "visibilitychange", () => {
-      if (document.visibilityState === "visible" && isPaired(this.syncSettings) && !this.syncEngine.isPaused()) {
+      if (
+        document.visibilityState === "visible" &&
+        isPaired(this.syncSettings) &&
+        !this.syncEngine.isPaused()
+      ) {
         this.realtime?.reconnectNow();
         void this.syncEngine.pullOnly();
         if (this.syncSettings.syncObsidianConfig) {
@@ -208,6 +234,7 @@ export default class EdgeSyncPlugin extends Plugin implements PluginUIController
     this.statusIndicator?.destroy();
     this.statusIndicator = null;
     this.statusListeners.clear();
+    this.localeListeners.clear();
   }
 
   private async loadPersistedData(): Promise<void> {
@@ -219,6 +246,7 @@ export default class EdgeSyncPlugin extends Plugin implements PluginUIController
       customIgnorePaths: Array.isArray(raw?.settings?.customIgnorePaths)
         ? raw.settings.customIgnorePaths
         : defaults.customIgnorePaths,
+      language: raw?.settings?.language ?? defaults.language,
     };
 
     const defaultState = createDefaultSyncState();
@@ -263,9 +291,7 @@ export default class EdgeSyncPlugin extends Plugin implements PluginUIController
             this.syncEngine.markQuotaExceeded(msg.message);
           },
           onAuthRevoked: (msg) => {
-            this.syncEngine.pauseForAuthRevoked(
-              msg.message || "账号已被重置或授权已吊销，同步已暂停，本地笔记完全保留。"
-            );
+            this.syncEngine.pauseForAuthRevoked(msg.message || this.t("error.authRevoked"));
           },
         },
       });
@@ -359,7 +385,12 @@ export default class EdgeSyncPlugin extends Plugin implements PluginUIController
   }
 
   async connectWithPairingInput(rawInput: string): Promise<void> {
-    const creds = await redeemPairingPayload(this.api, rawInput, this.syncSettings.deviceName);
+    const creds = await redeemPairingPayload(
+      this.api,
+      rawInput,
+      this.syncSettings.deviceName,
+      this.getLocale()
+    );
     await this.applyCredentials(creds);
   }
 
@@ -373,7 +404,8 @@ export default class EdgeSyncPlugin extends Plugin implements PluginUIController
       serverUrl,
       username,
       masterPassword,
-      this.syncSettings.deviceName
+      this.syncSettings.deviceName,
+      this.getLocale()
     );
     await this.applyCredentials(creds);
   }
@@ -415,11 +447,21 @@ export default class EdgeSyncPlugin extends Plugin implements PluginUIController
 
   async updateScopeSettings(
     patch: Partial<
-      Pick<EdgeSyncSettings, "syncObsidianConfig" | "maxFileSizeMB" | "customIgnorePaths">
+      Pick<
+        EdgeSyncSettings,
+        "syncObsidianConfig" | "maxFileSizeMB" | "customIgnorePaths" | "language"
+      >
     >
   ): Promise<void> {
+    const languageChanged =
+      patch.language !== undefined && patch.language !== this.syncSettings.language;
     Object.assign(this.syncSettings, patch);
     await this.savePersistedData();
+    if (languageChanged) {
+      for (const listener of this.localeListeners) {
+        listener();
+      }
+    }
     this.startObsidianPollingIfEnabled();
     if (patch.syncObsidianConfig && isPaired(this.syncSettings)) {
       await this.syncEngine.scanObsidianConfigChanges();
