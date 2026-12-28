@@ -1,0 +1,501 @@
+import {
+  createKeyCheck,
+  deriveMasterKeys,
+  generateRecoveryKey,
+  generateSalt,
+  unwrapVaultKey,
+  verifyKeyCheck,
+  wrapVaultKey,
+  type AdminCreateInviteResponse,
+  type AdminListUsersResponse,
+  type AdminResetUserResponse,
+  type AdminUpdateQuotaResponse,
+  type AuthSaltResponse,
+  type BootstrapResponse,
+  type CreatePairingResponse,
+  type ExchangePairingResponse,
+  type InviteRegisterResponse,
+  type LoginResponse,
+  type ReinitVaultResponse,
+  type ServerStatusResponse,
+} from '@edge-sync/protocol';
+import { describe, expect, it } from 'vitest';
+import { createTestServer } from './do-harness';
+
+async function makeUserCredentials(username: string, masterPassword: string) {
+  const salt = generateSalt();
+  const derived = await deriveMasterKeys({ username, masterPassword, salt, iterations: 1000 });
+  const keyCheck = await createKeyCheck(derived.vaultKey);
+  const wrappedVaultKey = await wrapVaultKey(derived.vaultKey, derived.masterKey);
+  const recoveryKey = generateRecoveryKey();
+  const recoveryWrappedVaultKey = await wrapVaultKey(derived.vaultKey, recoveryKey);
+  return {
+    salt,
+    ...derived,
+    keyCheck,
+    wrappedVaultKey,
+    recoveryKey,
+    recoveryWrappedVaultKey,
+  };
+}
+
+describe('AuthDO & Admin & Pairing & Web UI', () => {
+  it('supports one-time admin bootstrap and rejects second bootstrap', async () => {
+    const srv = createTestServer();
+
+    const s0 = (await (await srv.fetch('/api/status')).json()) as ServerStatusResponse;
+    expect(s0.bootstrapped).toBe(false);
+
+    // Unbootstrapped root renders Bootstrap HTML
+    const bootHtml = await (await srv.fetch('/')).text();
+    expect(bootHtml).toContain('初始化 Edge Sync');
+
+    const adminCreds = await makeUserCredentials('admin', 'AdminSecret!123');
+    const bootRes = await srv.fetch('/api/bootstrap', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'admin',
+        authSecret: adminCreds.authSecret,
+        salt: adminCreds.salt,
+        keyCheck: adminCreds.keyCheck,
+        wrappedVaultKey: adminCreds.wrappedVaultKey,
+        recoveryWrappedVaultKey: adminCreds.recoveryWrappedVaultKey,
+      }),
+    });
+    expect(bootRes.status).toBe(201);
+    const bootData = (await bootRes.json()) as BootstrapResponse;
+    expect(bootData.user.role).toBe('admin');
+    expect(bootData.user.username).toBe('admin');
+    expect(bootData.token).toBeTruthy();
+
+    // Recovery key can unwrap the exact vaultKey
+    const recoveredKey = await unwrapVaultKey(
+      adminCreds.recoveryWrappedVaultKey,
+      adminCreds.recoveryKey,
+    );
+    expect(await verifyKeyCheck(recoveredKey, adminCreds.keyCheck)).toBe(true);
+
+    // Second bootstrap MUST fail with 409 ALREADY_BOOTSTRAPPED
+    const bootAgain = await srv.fetch('/api/bootstrap', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'hacker',
+        authSecret: adminCreds.authSecret,
+        salt: adminCreds.salt,
+        keyCheck: adminCreds.keyCheck,
+      }),
+    });
+    expect(bootAgain.status).toBe(409);
+    const err = (await bootAgain.json()) as { error: { code: string } };
+    expect(err.error.code).toBe('ALREADY_BOOTSTRAPPED');
+
+    // Bootstrapped root renders Portal page
+    const portalHtml = await (await srv.fetch('/')).text();
+    expect(portalHtml).toContain('设备配对');
+    expect(portalHtml).toContain('管理员登录');
+  });
+
+  it('enforces invite registration limits, revocation, and zero-knowledge login', async () => {
+    const srv = createTestServer();
+    const adminCreds = await makeUserCredentials('admin', 'AdminPass!999');
+    const boot = (await (
+      await srv.fetch('/api/bootstrap', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: 'admin',
+          authSecret: adminCreds.authSecret,
+          salt: adminCreds.salt,
+          keyCheck: adminCreds.keyCheck,
+        }),
+      })
+    ).json()) as BootstrapResponse;
+
+    // Create invite with maxUses = 1, quota = 10MB
+    const invRes = await srv.fetch('/api/admin/invites', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${boot.token}`,
+      },
+      body: JSON.stringify({
+        expiresInDays: 7,
+        maxUses: 1,
+        quotaBytes: 10 * 1024 * 1024,
+        maxFileBytes: 2 * 1024 * 1024,
+      }),
+    });
+    expect(invRes.status).toBe(201);
+    const { invite } = (await invRes.json()) as AdminCreateInviteResponse;
+
+    // Invite page renders valid registration HTML
+    const invPage = await srv.fetch(`/invite/${invite.code}`);
+    expect(invPage.status).toBe(200);
+    const invHtml = await invPage.text();
+    expect(invHtml).toContain('加入 Edge Sync');
+    expect(invHtml).toContain('tabular-nums');
+
+    // Alice registers with invite
+    const aliceCreds = await makeUserCredentials('alice', 'AliceVaultPass!1');
+    const regRes = await srv.fetch('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        inviteCode: invite.code,
+        username: 'Alice ',
+        authSecret: aliceCreds.authSecret,
+        salt: aliceCreds.salt,
+        keyCheck: aliceCreds.keyCheck,
+        wrappedVaultKey: aliceCreds.wrappedVaultKey,
+        recoveryWrappedVaultKey: aliceCreds.recoveryWrappedVaultKey,
+      }),
+    });
+    expect(regRes.status).toBe(201);
+    const regData = (await regRes.json()) as InviteRegisterResponse;
+    expect(regData.user.username).toBe('alice');
+    expect(regData.user.quotaBytes).toBe(10 * 1024 * 1024);
+
+    // Bob tries exhausted invite -> rejected
+    const bobCreds = await makeUserCredentials('bob', 'BobVaultPass!1');
+    const bobRes = await srv.fetch('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        inviteCode: invite.code,
+        username: 'bob',
+        authSecret: bobCreds.authSecret,
+        salt: bobCreds.salt,
+        keyCheck: bobCreds.keyCheck,
+      }),
+    });
+    expect(bobRes.status).toBe(410);
+
+    // Revoked invite rejected
+    const inv2 = (await (
+      await srv.fetch('/api/admin/invites', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${boot.token}` },
+        body: JSON.stringify({ maxUses: 5 }),
+      })
+    ).json()) as AdminCreateInviteResponse;
+    await srv.fetch(`/api/admin/invites/${inv2.invite.code}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${boot.token}` },
+    });
+    const revokedReg = await srv.fetch('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        inviteCode: inv2.invite.code,
+        username: 'bob',
+        authSecret: bobCreds.authSecret,
+        salt: bobCreds.salt,
+        keyCheck: bobCreds.keyCheck,
+      }),
+    });
+    expect(revokedReg.status).toBe(410);
+
+    // Alice salt lookup + login
+    const saltRes = await srv.fetch('/api/auth/salt?username=alice');
+    expect(saltRes.status).toBe(200);
+    const saltData = (await saltRes.json()) as AuthSaltResponse;
+    expect(saltData.salt).toBe(aliceCreds.salt);
+
+    const loginRes = await srv.fetch('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'alice',
+        authSecret: aliceCreds.authSecret,
+        deviceName: 'MacBook',
+      }),
+    });
+    expect(loginRes.status).toBe(200);
+    const loginData = (await loginRes.json()) as LoginResponse;
+    expect(loginData.user.vaultId).toBe(regData.user.vaultId);
+    expect(await verifyKeyCheck(aliceCreds.vaultKey, loginData.keyCheck)).toBe(true);
+
+    // Wrong authSecret rejected
+    const wrongDerived = await deriveMasterKeys({
+      username: 'alice',
+      masterPassword: 'WrongPassword',
+      salt: aliceCreds.salt,
+      iterations: 1000,
+    });
+    const badLogin = await srv.fetch('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'alice', authSecret: wrongDerived.authSecret }),
+    });
+    expect(badLogin.status).toBe(401);
+    expect(await verifyKeyCheck(wrongDerived.vaultKey, loginData.keyCheck)).toBe(false);
+  });
+
+  it('supports 3-minute one-time device pairing and destroys code on first exchange', async () => {
+    const srv = createTestServer();
+    const adminCreds = await makeUserCredentials('admin', 'AdminPass!999');
+    const boot = (await (
+      await srv.fetch('/api/bootstrap', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: 'admin',
+          authSecret: adminCreds.authSecret,
+          salt: adminCreds.salt,
+          keyCheck: adminCreds.keyCheck,
+        }),
+      })
+    ).json()) as BootstrapResponse;
+
+    const createRes = await srv.fetch('/api/pairing/create', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${boot.token}`,
+      },
+      body: JSON.stringify({ deviceName: 'Desktop', encryptedPayload: 'opaque-blob' }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as CreatePairingResponse;
+    expect(created.ttlSeconds).toBe(180);
+    expect(created.pairingCode.length).toBeGreaterThanOrEqual(6);
+
+    // First exchange succeeds
+    const ex1 = await srv.fetch('/api/pairing/exchange', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pairingCode: created.pairingCode, deviceName: 'iPhone' }),
+    });
+    expect(ex1.status).toBe(200);
+    const exData = (await ex1.json()) as ExchangePairingResponse;
+    expect(exData.user.username).toBe('admin');
+    expect(exData.token).not.toBe(boot.token);
+    expect(exData.encryptedPayload).toBe('opaque-blob');
+
+    // Second exchange MUST fail (one-time code destroyed)
+    const ex2 = await srv.fetch('/api/pairing/exchange', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pairingCode: created.pairingCode }),
+    });
+    expect(ex2.status).toBe(404);
+
+    // Expired pairing code returns 410 PAIRING_EXPIRED
+    const createRes2 = await srv.fetch('/api/pairing/create', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${boot.token}` },
+      body: '{}',
+    });
+    const created2 = (await createRes2.json()) as CreatePairingResponse;
+    srv.authState.sqlStorage.exec(
+      'UPDATE pairing_sessions SET expires_at = ? WHERE code = ?',
+      Date.now() - 1000,
+      created2.pairingCode,
+    );
+    const expiredEx = await srv.fetch('/api/pairing/exchange', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pairingCode: created2.pairingCode }),
+    });
+    expect(expiredEx.status).toBe(410);
+    const expiredErr = (await expiredEx.json()) as { error: { code: string } };
+    expect(expiredErr.error.code).toBe('PAIRING_EXPIRED');
+
+    // Logout immediately revokes session
+    await srv.fetch('/api/auth/logout', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${exData.token}` },
+    });
+    const afterLogout = await srv.fetch('/api/vault/quota', {
+      headers: { Authorization: `Bearer ${exData.token}` },
+    });
+    expect(afterLogout.status).toBe(401);
+  });
+
+  it('rejects non-admin users from admin APIs and rejects duplicate usernames', async () => {
+    const srv = createTestServer();
+    const adminCreds = await makeUserCredentials('admin', 'AdminPass!999');
+    const boot = (await (
+      await srv.fetch('/api/bootstrap', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: 'admin',
+          authSecret: adminCreds.authSecret,
+          salt: adminCreds.salt,
+          keyCheck: adminCreds.keyCheck,
+        }),
+      })
+    ).json()) as BootstrapResponse;
+
+    const inv = (await (
+      await srv.fetch('/api/admin/invites', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${boot.token}` },
+        body: JSON.stringify({ maxUses: 5 }),
+      })
+    ).json()) as AdminCreateInviteResponse;
+
+    const aliceCreds = await makeUserCredentials('alice', 'AlicePass!123');
+    const reg1 = (await (
+      await srv.fetch('/api/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          inviteCode: inv.invite.code,
+          username: 'alice',
+          authSecret: aliceCreds.authSecret,
+          salt: aliceCreds.salt,
+          keyCheck: aliceCreds.keyCheck,
+        }),
+      })
+    ).json()) as InviteRegisterResponse;
+
+    // Duplicate username rejected with 409 USER_EXISTS
+    const dupRes = await srv.fetch('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        inviteCode: inv.invite.code,
+        username: 'alice',
+        authSecret: aliceCreds.authSecret,
+        salt: aliceCreds.salt,
+        keyCheck: aliceCreds.keyCheck,
+      }),
+    });
+    expect(dupRes.status).toBe(409);
+    expect(((await dupRes.json()) as { error: { code: string } }).error.code).toBe('USER_EXISTS');
+
+    // Non-admin user accessing admin endpoint -> 403 FORBIDDEN
+    const forbidden = await srv.fetch('/api/admin/users', {
+      headers: { Authorization: `Bearer ${reg1.token}` },
+    });
+    expect(forbidden.status).toBe(403);
+    expect(((await forbidden.json()) as { error: { code: string } }).error.code).toBe('FORBIDDEN');
+  });
+
+  it('allows admin quota adjustment and user slot reset (revoking tokens, wiping vault, allowing reinit)', async () => {
+    const srv = createTestServer();
+    const adminCreds = await makeUserCredentials('admin', 'AdminPass!999');
+    const boot = (await (
+      await srv.fetch('/api/bootstrap', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: 'admin',
+          authSecret: adminCreds.authSecret,
+          salt: adminCreds.salt,
+          keyCheck: adminCreds.keyCheck,
+        }),
+      })
+    ).json()) as BootstrapResponse;
+
+    const inv = (await (
+      await srv.fetch('/api/admin/invites', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${boot.token}` },
+        body: JSON.stringify({ maxUses: 2 }),
+      })
+    ).json()) as AdminCreateInviteResponse;
+
+    const aliceCreds = await makeUserCredentials('alice', 'OldPass!123');
+    const reg = (await (
+      await srv.fetch('/api/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          inviteCode: inv.invite.code,
+          username: 'alice',
+          authSecret: aliceCreds.authSecret,
+          salt: aliceCreds.salt,
+          keyCheck: aliceCreds.keyCheck,
+        }),
+      })
+    ).json()) as InviteRegisterResponse;
+
+    // Connect Alice's old device over WebSocket
+    const ws = await srv.connectWs(reg.user.vaultId, reg.token, reg.deviceId);
+
+    // Admin adjusts Alice's quota
+    const quotaRes = await srv.fetch(`/api/admin/users/${reg.user.userId}/quota`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${boot.token}` },
+      body: JSON.stringify({ quotaBytes: 256 * 1024 * 1024, maxFileBytes: 4 * 1024 * 1024 }),
+    });
+    expect(quotaRes.status).toBe(200);
+    const updated = (await quotaRes.json()) as AdminUpdateQuotaResponse;
+    expect(updated.user.quotaBytes).toBe(256 * 1024 * 1024);
+    expect(updated.user.maxFileBytes).toBe(4 * 1024 * 1024);
+
+    // Admin lists users -> strictly metadata only
+    const listRes = await srv.fetch('/api/admin/users', {
+      headers: { Authorization: `Bearer ${boot.token}` },
+    });
+    const listData = (await listRes.json()) as AdminListUsersResponse;
+    expect(listData.users.length).toBe(2);
+
+    // Admin HTML page renders cleanly with Bearer/Cookie
+    const adminHtmlRes = await srv.fetch('/admin', {
+      headers: { Authorization: `Bearer ${boot.token}` },
+    });
+    expect(adminHtmlRes.status).toBe(200);
+    const adminHtml = await adminHtmlRes.text();
+    expect(adminHtml).toContain('Edge Sync 管理台');
+    expect(adminHtml).toContain('alice');
+
+    // Admin resets Alice's zombie/forgotten-password slot
+    const resetRes = await srv.fetch(`/api/admin/users/${reg.user.userId}/reset`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${boot.token}` },
+      body: '{}',
+    });
+    expect(resetRes.status).toBe(200);
+    const resetData = (await resetRes.json()) as AdminResetUserResponse;
+    expect(resetData.revokedSessions).toBeGreaterThanOrEqual(1);
+    expect(resetData.inviteCode).toBeTruthy();
+
+    // Old device received auth_revoked over WebSocket & socket closed
+    expect(ws.received.some((m) => m.includes('"auth_revoked"') && m.includes('"admin_reset"'))).toBe(
+      true,
+    );
+    expect(ws.socket.closed?.code).toBe(4001);
+
+    // Old device token immediately rejected on REST with AUTH_REVOKED
+    const staleReq = await srv.fetch('/api/vault/changes?since=0', {
+      headers: { Authorization: `Bearer ${reg.token}` },
+    });
+    expect(staleReq.status).toBe(401);
+    const staleErr = (await staleReq.json()) as { error: { code: string } };
+    expect(staleErr.error.code).toBe('AUTH_REVOKED');
+
+    // Alice re-initializes with a brand new master password via /api/auth/reinit
+    const newAliceCreds = await makeUserCredentials('alice', 'BrandNewPass!456');
+    const reinitRes = await srv.fetch('/api/auth/reinit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'alice',
+        inviteCode: resetData.inviteCode,
+        authSecret: newAliceCreds.authSecret,
+        salt: newAliceCreds.salt,
+        keyCheck: newAliceCreds.keyCheck,
+      }),
+    });
+    expect(reinitRes.status).toBe(200);
+    const reinitData = (await reinitRes.json()) as ReinitVaultResponse;
+    expect(reinitData.user.username).toBe('alice');
+    // Vault ID MUST rotate on reset so old devices detect a fresh vault and re-upload local notes
+    expect(reinitData.user.vaultId).not.toBe(reg.user.vaultId);
+
+    // New token works seamlessly on clean vault (rev = 0)
+    const cleanChanges = await srv.fetch('/api/vault/changes?since=0', {
+      headers: { Authorization: `Bearer ${reinitData.token}` },
+    });
+    expect(cleanChanges.status).toBe(200);
+    const cleanData = (await cleanChanges.json()) as { currentRev: number; changes: unknown[] };
+    expect(cleanData.currentRev).toBe(0);
+    expect(cleanData.changes).toEqual([]);
+  });
+});

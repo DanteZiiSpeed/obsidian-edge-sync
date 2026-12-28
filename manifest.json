@@ -1,0 +1,10 @@
+{
+  "id": "obsidian-edge-sync",
+  "name": "Edge Sync",
+  "version": "0.1.0",
+  "minAppVersion": "1.5.0",
+  "description": "Zero-knowledge end-to-end encrypted cross-device vault sync powered by Cloudflare Workers and SQLite Durable Objects.",
+  "author": "Edge Sync",
+  "authorUrl": "https://github.com/DanteZiiSpeed/obsidian-edge-sync",
+  "isDesktopOnly": false
+}

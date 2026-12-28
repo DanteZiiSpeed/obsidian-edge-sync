@@ -1,0 +1,22 @@
+{
+  "name": "@edge-sync/plugin",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Zero-Node-dependency cross-platform Obsidian plugin for Edge Sync (Desktop, iOS, Android)",
+  "type": "module",
+  "scripts": {
+    "build": "node esbuild.config.mjs production",
+    "dev": "node esbuild.config.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@edge-sync/protocol": "*"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "obsidian": "^1.7.2",
+    "typescript": "^5.8.2",
+    "vitest": "^3.0.9"
+  }
+}

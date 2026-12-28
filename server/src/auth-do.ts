@@ -1,0 +1,983 @@
+import {
+  DEFAULT_INVITE_MAX_USES,
+  DEFAULT_INVITE_TTL_DAYS,
+  DEFAULT_MAX_FILE_BYTES,
+  DEFAULT_USER_QUOTA_BYTES,
+  PAIRING_TTL_MS,
+  PAIRING_TTL_SECONDS,
+  PROTOCOL_VERSION,
+  type AdminCreateInviteRequest,
+  type AdminListInvitesResponse,
+  type AdminListUsersResponse,
+  type AdminResetUserRequest,
+  type AdminRevokeInviteResponse,
+  type AdminUpdateQuotaRequest,
+  type AdminUpdateQuotaResponse,
+  type AdminUserSummary,
+  type AuthSaltResponse,
+  type BootstrapRequest,
+  type BootstrapResponse,
+  type CreatePairingRequest,
+  type CreatePairingResponse,
+  type ExchangePairingRequest,
+  type ExchangePairingResponse,
+  type InviteRecord,
+  type InviteRegisterRequest,
+  type InviteRegisterResponse,
+  type LoginRequest,
+  type LoginResponse,
+  type ReinitVaultRequest,
+  type ReinitVaultResponse,
+  type ServerStatusResponse,
+  type UserProfile,
+  type UserRole,
+  type UserStatus,
+} from '@edge-sync/protocol';
+import {
+  hashAuthSecret,
+  hashPasswordPBKDF2,
+  hashSessionToken,
+  randomBase64Url,
+  randomId,
+  randomShortCode,
+  tryNormalizeUsername,
+  verifyAuthSecretHash,
+  verifyPasswordPBKDF2,
+} from './crypto';
+import type { DOStateLike, Env } from './env';
+import { errorResponse, jsonResponse, parseJsonBody } from './http';
+import { ADMIN_SESSION_TTL_MS, SESSION_TTL_MS, type VerifiedSession } from './types';
+
+interface UserRow extends Record<string, unknown> {
+  id: string;
+  username: string;
+  vault_id: string;
+  role: string;
+  auth_mode: string;
+  auth_hash: string;
+  auth_salt: string;
+  kdf_salt: string;
+  key_check: string;
+  wrapped_vault_key: string | null;
+  recovery_wrapped_vault_key: string | null;
+  quota_bytes: number;
+  max_file_bytes: number;
+  used_bytes: number;
+  last_active_at: number;
+  created_at: number;
+  status: string;
+}
+
+interface InviteRow extends Record<string, unknown> {
+  code: string;
+  created_by: string;
+  max_uses: number;
+  used_count: number;
+  quota_bytes: number;
+  max_file_bytes: number;
+  expires_at: number;
+  revoked: number;
+  target_username: string | null;
+  note: string | null;
+  created_at: number;
+}
+
+interface SessionRow extends Record<string, unknown> {
+  token_hash: string;
+  role: string;
+  user_id: string;
+  vault_id: string;
+  username: string;
+  device_id: string;
+  device_name: string | null;
+  expires_at: number;
+  created_at: number;
+}
+
+interface PairingRow extends Record<string, unknown> {
+  code: string;
+  user_id: string;
+  vault_id: string;
+  username: string;
+  encrypted_payload: string | null;
+  expires_at: number;
+  consumed: number;
+  created_at: number;
+}
+
+const USERNAME_RE = /^[a-z0-9][a-z0-9._-]{1,31}$/;
+
+export class AuthDO {
+  private readonly state: DOStateLike;
+  private initialized = false;
+
+  constructor(state: DOStateLike, _env?: Env) {
+    this.state = state;
+  }
+
+  private ensureInitialized(): void {
+    if (this.initialized) return;
+    const sql = this.state.storage.sql;
+    sql.exec(`
+      CREATE TABLE IF NOT EXISTS users (
+        id TEXT PRIMARY KEY,
+        username TEXT NOT NULL UNIQUE,
+        vault_id TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'user',
+        auth_mode TEXT NOT NULL DEFAULT 'auth_secret',
+        auth_hash TEXT NOT NULL,
+        auth_salt TEXT NOT NULL,
+        kdf_salt TEXT NOT NULL,
+        key_check TEXT NOT NULL,
+        wrapped_vault_key TEXT,
+        recovery_wrapped_vault_key TEXT,
+        quota_bytes INTEGER NOT NULL,
+        max_file_bytes INTEGER NOT NULL,
+        used_bytes INTEGER NOT NULL DEFAULT 0,
+        last_active_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active'
+      )
+    `);
+    sql.exec(`
+      CREATE TABLE IF NOT EXISTS sessions (
+        token_hash TEXT PRIMARY KEY,
+        role TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        vault_id TEXT NOT NULL,
+        username TEXT NOT NULL,
+        device_id TEXT NOT NULL,
+        device_name TEXT,
+        expires_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+      )
+    `);
+    sql.exec(`
+      CREATE TABLE IF NOT EXISTS invites (
+        code TEXT PRIMARY KEY,
+        created_by TEXT NOT NULL,
+        max_uses INTEGER NOT NULL,
+        used_count INTEGER NOT NULL DEFAULT 0,
+        quota_bytes INTEGER NOT NULL,
+        max_file_bytes INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        revoked INTEGER NOT NULL DEFAULT 0,
+        target_username TEXT,
+        note TEXT,
+        created_at INTEGER NOT NULL
+      )
+    `);
+    sql.exec(`
+      CREATE TABLE IF NOT EXISTS pairing_sessions (
+        code TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        vault_id TEXT NOT NULL,
+        username TEXT NOT NULL,
+        encrypted_payload TEXT,
+        expires_at INTEGER NOT NULL,
+        consumed INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+      )
+    `);
+    sql.exec(`CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)`);
+    sql.exec(`CREATE INDEX IF NOT EXISTS idx_pairing_expires ON pairing_sessions(expires_at)`);
+    this.initialized = true;
+  }
+
+  private hasAdmin(): boolean {
+    const rows = this.state.storage.sql
+      .exec<{ c: number }>("SELECT COUNT(*) AS c FROM users WHERE role = 'admin'")
+      .toArray();
+    return Number(rows[0]?.c ?? 0) > 0;
+  }
+
+  private getUserByUsername(username: string): UserRow | null {
+    const rows = this.state.storage.sql
+      .exec<UserRow>('SELECT * FROM users WHERE username = ?', username)
+      .toArray();
+    return rows.length > 0 ? rows[0] : null;
+  }
+
+  private getUserById(id: string): UserRow | null {
+    const rows = this.state.storage.sql
+      .exec<UserRow>('SELECT * FROM users WHERE id = ?', id)
+      .toArray();
+    return rows.length > 0 ? rows[0] : null;
+  }
+
+  private toUserProfile(row: UserRow): UserProfile {
+    return {
+      userId: row.id,
+      username: row.username,
+      vaultId: row.vault_id,
+      role: row.role === 'admin' ? 'admin' : 'user',
+      quotaBytes: Number(row.quota_bytes),
+      maxFileBytes: Number(row.max_file_bytes),
+      usedBytes: Number(row.used_bytes),
+      createdAt: Number(row.created_at),
+      lastActiveAt: Number(row.last_active_at),
+    };
+  }
+
+  private toAdminUserSummary(row: UserRow): AdminUserSummary {
+    const status: UserStatus = row.status === 'reset_pending' ? 'reset_pending' : 'active';
+    return {
+      ...this.toUserProfile(row),
+      status,
+    };
+  }
+
+  private toInviteRecord(row: InviteRow): InviteRecord {
+    return {
+      code: row.code,
+      createdAt: Number(row.created_at),
+      expiresAt: Number(row.expires_at),
+      maxUses: Number(row.max_uses),
+      usedCount: Number(row.used_count),
+      revoked: Number(row.revoked) === 1,
+      quotaBytes: Number(row.quota_bytes),
+      maxFileBytes: Number(row.max_file_bytes),
+      ...(row.note ? { note: row.note } : {}),
+    };
+  }
+
+  private async issueSession(params: {
+    user: UserRow;
+    deviceId?: string;
+    deviceName?: string;
+    now: number;
+  }): Promise<{ token: string; deviceId: string; expiresAt: number }> {
+    const token = randomBase64Url(32);
+    const tokenHash = await hashSessionToken(token);
+    const deviceId = params.deviceId?.trim() || randomId('dev');
+    const ttlMs = params.user.role === 'admin' ? ADMIN_SESSION_TTL_MS : SESSION_TTL_MS;
+    const expiresAt = params.now + ttlMs;
+    this.state.storage.sql.exec(
+      `INSERT INTO sessions (token_hash, role, user_id, vault_id, username, device_id, device_name, expires_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      tokenHash,
+      params.user.role,
+      params.user.id,
+      params.user.vault_id,
+      params.user.username,
+      deviceId,
+      params.deviceName ?? null,
+      expiresAt,
+      params.now,
+    );
+    return { token, deviceId, expiresAt };
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    this.ensureInitialized();
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const method = request.method.toUpperCase();
+    const now = Date.now();
+
+    try {
+      // GET /status
+      if (method === 'GET' && path === '/status') {
+        const res: ServerStatusResponse = {
+          bootstrapped: this.hasAdmin(),
+          protocolVersion: PROTOCOL_VERSION,
+        };
+        return jsonResponse(res);
+      }
+
+      // POST /bootstrap (one-time admin initialization)
+      if (method === 'POST' && path === '/bootstrap') {
+        if (this.hasAdmin()) {
+          return errorResponse(409, 'ALREADY_BOOTSTRAPPED', '管理员已完成初始化，无法重复初始化');
+        }
+        const body = await parseJsonBody<
+          Partial<BootstrapRequest> & { password?: string }
+        >(request);
+        if (!body || typeof body.username !== 'string') {
+          return errorResponse(400, 'BAD_REQUEST', '请提供管理员用户名与认证凭据');
+        }
+        const username = tryNormalizeUsername(body.username);
+        if (!username || !USERNAME_RE.test(username)) {
+          return errorResponse(
+            400,
+            'BAD_REQUEST',
+            '用户名需为 2-32 位小写字母、数字或 . _ -',
+          );
+        }
+
+        const userId = randomId('usr');
+        const vaultId = randomId('vlt');
+        const authSalt = randomBase64Url(16);
+        let authMode: 'auth_secret' | 'pbkdf2' = 'auth_secret';
+        let authHash = '';
+        let kdfSalt = '';
+        let keyCheck = '';
+
+        if (typeof body.authSecret === 'string' && body.authSecret.length > 0) {
+          if (typeof body.salt !== 'string' || !body.salt || typeof body.keyCheck !== 'string' || !body.keyCheck) {
+            return errorResponse(400, 'BAD_REQUEST', '缺少 salt 或 keyCheck 参数');
+          }
+          authHash = await hashAuthSecret(body.authSecret, authSalt);
+          kdfSalt = body.salt;
+          keyCheck = body.keyCheck;
+        } else if (typeof body.password === 'string' && body.password.length >= 8) {
+          authMode = 'pbkdf2';
+          authHash = await hashPasswordPBKDF2(body.password, authSalt);
+          kdfSalt = randomBase64Url(16);
+          keyCheck = '';
+        } else {
+          return errorResponse(400, 'BAD_REQUEST', '请提供有效的 authSecret 或至少 8 位密码');
+        }
+
+        this.state.storage.sql.exec(
+          `INSERT INTO users (
+             id, username, vault_id, role, auth_mode, auth_hash, auth_salt, kdf_salt,
+             key_check, wrapped_vault_key, recovery_wrapped_vault_key,
+             quota_bytes, max_file_bytes, used_bytes, last_active_at, created_at, status
+           ) VALUES (?, ?, ?, 'admin', ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'active')`,
+          userId,
+          username,
+          vaultId,
+          authMode,
+          authHash,
+          authSalt,
+          kdfSalt,
+          keyCheck,
+          body.wrappedVaultKey ?? null,
+          body.recoveryWrappedVaultKey ?? null,
+          DEFAULT_USER_QUOTA_BYTES,
+          DEFAULT_MAX_FILE_BYTES,
+          now,
+          now,
+        );
+
+        const admin = this.getUserById(userId)!;
+        const session = await this.issueSession({
+          user: admin,
+          deviceName: body.deviceName ?? 'Admin Web',
+          now,
+        });
+
+        const res: BootstrapResponse = {
+          user: this.toUserProfile(admin),
+          token: session.token,
+          deviceId: session.deviceId,
+        };
+        return jsonResponse(res, 201);
+      }
+
+      // GET /salt?username=<username>
+      if (method === 'GET' && path === '/salt') {
+        const rawUser = url.searchParams.get('username');
+        const username = rawUser ? tryNormalizeUsername(rawUser) : null;
+        if (!username) {
+          return errorResponse(400, 'BAD_REQUEST', '请提供 username 参数');
+        }
+        const user = this.getUserByUsername(username);
+        if (!user || user.status !== 'active') {
+          return errorResponse(404, 'NOT_FOUND', '用户不存在或槽位已重置');
+        }
+        const res: AuthSaltResponse = {
+          username: user.username,
+          salt: user.kdf_salt,
+        };
+        return jsonResponse(res);
+      }
+
+      // GET /invite/:code (inspect invite status)
+      if (method === 'GET' && path.startsWith('/invite/')) {
+        const code = decodeURIComponent(path.slice('/invite/'.length)).trim();
+        const rows = this.state.storage.sql
+          .exec<InviteRow>('SELECT * FROM invites WHERE code = ?', code)
+          .toArray();
+        if (rows.length === 0) {
+          return errorResponse(404, 'INVALID_INVITE', '邀请码不存在');
+        }
+        const inv = rows[0];
+        const expired = Number(inv.expires_at) < now;
+        const exhausted = Number(inv.used_count) >= Number(inv.max_uses);
+        const revoked = Number(inv.revoked) === 1;
+        return jsonResponse({
+          valid: !expired && !exhausted && !revoked,
+          expired,
+          exhausted,
+          revoked,
+          quotaBytes: Number(inv.quota_bytes),
+          maxFileBytes: Number(inv.max_file_bytes),
+          expiresAt: Number(inv.expires_at),
+          targetUsername: inv.target_username ?? null,
+        });
+      }
+
+      // POST /register (invite-based multi-tenant registration, also supports reset_pending slot)
+      if (method === 'POST' && path === '/register') {
+        const body = await parseJsonBody<Partial<InviteRegisterRequest>>(request);
+        if (
+          !body ||
+          !body.inviteCode ||
+          !body.username ||
+          !body.authSecret ||
+          !body.salt ||
+          !body.keyCheck
+        ) {
+          return errorResponse(400, 'BAD_REQUEST', '注册参数不完整');
+        }
+        const username = tryNormalizeUsername(body.username);
+        if (!username || !USERNAME_RE.test(username)) {
+          return errorResponse(
+            400,
+            'BAD_REQUEST',
+            '用户名需为 2-32 位小写字母、数字或 . _ -',
+          );
+        }
+
+        const invRows = this.state.storage.sql
+          .exec<InviteRow>('SELECT * FROM invites WHERE code = ?', body.inviteCode.trim())
+          .toArray();
+        if (invRows.length === 0) {
+          return errorResponse(404, 'INVALID_INVITE', '邀请码无效');
+        }
+        const inv = invRows[0];
+        if (Number(inv.revoked) === 1) {
+          return errorResponse(410, 'INVALID_INVITE', '该邀请链接已被管理员撤销');
+        }
+        if (Number(inv.expires_at) < now) {
+          return errorResponse(410, 'INVITE_EXPIRED', '该邀请链接已过期');
+        }
+        if (Number(inv.used_count) >= Number(inv.max_uses)) {
+          return errorResponse(410, 'INVALID_INVITE', '该邀请链接可用名额已满');
+        }
+        if (inv.target_username && inv.target_username !== username) {
+          return errorResponse(
+            403,
+            'INVALID_INVITE',
+            `该重置链接仅限用户 ${inv.target_username} 使用`,
+          );
+        }
+
+        const existing = this.getUserByUsername(username);
+        const authSalt = randomBase64Url(16);
+        const authHash = await hashAuthSecret(body.authSecret, authSalt);
+
+        let user: UserRow;
+        if (existing) {
+          if (existing.status !== 'reset_pending') {
+            return errorResponse(409, 'USER_EXISTS', '该用户名已被占用');
+          }
+          this.state.storage.sql.exec(
+            `UPDATE users
+             SET auth_mode = 'auth_secret', auth_hash = ?, auth_salt = ?, kdf_salt = ?,
+                 key_check = ?, wrapped_vault_key = ?, recovery_wrapped_vault_key = ?,
+                 used_bytes = 0, last_active_at = ?, status = 'active'
+             WHERE id = ?`,
+            authHash,
+            authSalt,
+            body.salt,
+            body.keyCheck,
+            body.wrappedVaultKey ?? null,
+            body.recoveryWrappedVaultKey ?? null,
+            now,
+            existing.id,
+          );
+          user = this.getUserById(existing.id)!;
+        } else {
+          const userId = randomId('usr');
+          const vaultId = randomId('vlt');
+          this.state.storage.sql.exec(
+            `INSERT INTO users (
+               id, username, vault_id, role, auth_mode, auth_hash, auth_salt, kdf_salt,
+               key_check, wrapped_vault_key, recovery_wrapped_vault_key,
+               quota_bytes, max_file_bytes, used_bytes, last_active_at, created_at, status
+             ) VALUES (?, ?, ?, 'user', 'auth_secret', ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'active')`,
+            userId,
+            username,
+            vaultId,
+            authHash,
+            authSalt,
+            body.salt,
+            body.keyCheck,
+            body.wrappedVaultKey ?? null,
+            body.recoveryWrappedVaultKey ?? null,
+            Number(inv.quota_bytes),
+            Number(inv.max_file_bytes),
+            now,
+            now,
+          );
+          user = this.getUserById(userId)!;
+        }
+
+        this.state.storage.sql.exec(
+          'UPDATE invites SET used_count = used_count + 1 WHERE code = ?',
+          inv.code,
+        );
+
+        const session = await this.issueSession({
+          user,
+          deviceName: body.deviceName ?? 'Web',
+          now,
+        });
+
+        const res: InviteRegisterResponse = {
+          user: this.toUserProfile(user),
+          token: session.token,
+          deviceId: session.deviceId,
+        };
+        return jsonResponse(res, 201);
+      }
+
+      // POST /reinit (re-initialize a slot after admin reset)
+      if (method === 'POST' && path === '/reinit') {
+        const body = await parseJsonBody<Partial<ReinitVaultRequest>>(request);
+        if (!body || !body.username || !body.authSecret || !body.salt || !body.keyCheck) {
+          return errorResponse(400, 'BAD_REQUEST', '重设参数不完整');
+        }
+        const username = tryNormalizeUsername(body.username);
+        if (!username) {
+          return errorResponse(400, 'BAD_REQUEST', '无效用户名');
+        }
+        const existing = this.getUserByUsername(username);
+        if (!existing) {
+          return errorResponse(404, 'NOT_FOUND', '用户不存在');
+        }
+        if (existing.status !== 'reset_pending') {
+          return errorResponse(409, 'CONFLICT', '该账号当前未处于待重设状态');
+        }
+
+        if (body.inviteCode) {
+          const invRows = this.state.storage.sql
+            .exec<InviteRow>('SELECT * FROM invites WHERE code = ?', body.inviteCode.trim())
+            .toArray();
+          if (invRows.length === 0) {
+            return errorResponse(404, 'INVALID_INVITE', '重设邀请码无效');
+          }
+          const inv = invRows[0];
+          if (Number(inv.revoked) === 1 || Number(inv.used_count) >= Number(inv.max_uses)) {
+            return errorResponse(410, 'INVALID_INVITE', '重设邀请码已失效');
+          }
+          if (Number(inv.expires_at) < now) {
+            return errorResponse(410, 'INVITE_EXPIRED', '重设邀请码已过期');
+          }
+          if (inv.target_username && inv.target_username !== username) {
+            return errorResponse(403, 'INVALID_INVITE', '重设邀请码与用户名不匹配');
+          }
+          this.state.storage.sql.exec(
+            'UPDATE invites SET used_count = used_count + 1 WHERE code = ?',
+            inv.code,
+          );
+        }
+
+        const authSalt = randomBase64Url(16);
+        const authHash = await hashAuthSecret(body.authSecret, authSalt);
+        this.state.storage.sql.exec(
+          `UPDATE users
+           SET auth_mode = 'auth_secret', auth_hash = ?, auth_salt = ?, kdf_salt = ?,
+               key_check = ?, wrapped_vault_key = ?, recovery_wrapped_vault_key = ?,
+               used_bytes = 0, last_active_at = ?, status = 'active'
+           WHERE id = ?`,
+          authHash,
+          authSalt,
+          body.salt,
+          body.keyCheck,
+          body.wrappedVaultKey ?? null,
+          body.recoveryWrappedVaultKey ?? null,
+          now,
+          existing.id,
+        );
+
+        const updated = this.getUserById(existing.id)!;
+        const session = await this.issueSession({
+          user: updated,
+          deviceName: body.deviceName ?? 'Reinit Device',
+          now,
+        });
+
+        const res: ReinitVaultResponse = {
+          user: this.toUserProfile(updated),
+          token: session.token,
+          deviceId: session.deviceId,
+        };
+        return jsonResponse(res, 200);
+      }
+
+      // POST /login
+      if (method === 'POST' && path === '/login') {
+        const body = await parseJsonBody<
+          Partial<LoginRequest> & { password?: string }
+        >(request);
+        if (!body || !body.username) {
+          return errorResponse(400, 'BAD_REQUEST', '请提供用户名和认证密钥');
+        }
+        const username = tryNormalizeUsername(body.username);
+        if (!username) {
+          return errorResponse(400, 'BAD_REQUEST', '用户名格式错误');
+        }
+        const user = this.getUserByUsername(username);
+        if (!user) {
+          return errorResponse(401, 'UNAUTHORIZED', '用户名或主密码错误');
+        }
+        if (user.status !== 'active') {
+          return errorResponse(
+            401,
+            'AUTH_REVOKED',
+            '该账号槽位已被管理员重置，请重新初始化后同步',
+          );
+        }
+
+        let valid = false;
+        if (user.auth_mode === 'pbkdf2' && typeof body.password === 'string') {
+          valid = await verifyPasswordPBKDF2(body.password, user.auth_salt, user.auth_hash);
+        } else if (typeof body.authSecret === 'string' && body.authSecret.length > 0) {
+          valid = await verifyAuthSecretHash(body.authSecret, user.auth_salt, user.auth_hash);
+        }
+        if (!valid) {
+          return errorResponse(401, 'UNAUTHORIZED', '用户名或主密码错误');
+        }
+
+        this.state.storage.sql.exec('UPDATE users SET last_active_at = ? WHERE id = ?', now, user.id);
+        const refreshed = this.getUserById(user.id)!;
+        const session = await this.issueSession({
+          user: refreshed,
+          deviceName: body.deviceName ?? 'Device',
+          now,
+        });
+
+        const res: LoginResponse = {
+          user: this.toUserProfile(refreshed),
+          token: session.token,
+          deviceId: session.deviceId,
+          salt: refreshed.kdf_salt,
+          keyCheck: refreshed.key_check,
+          ...(refreshed.wrapped_vault_key ? { wrappedVaultKey: refreshed.wrapped_vault_key } : {}),
+          ...(refreshed.recovery_wrapped_vault_key
+            ? { recoveryWrappedVaultKey: refreshed.recovery_wrapped_vault_key }
+            : {}),
+        };
+        return jsonResponse(res);
+      }
+
+      // POST /logout
+      if (method === 'POST' && path === '/logout') {
+        const body = await parseJsonBody<{ token?: string }>(request);
+        if (body?.token) {
+          const tokenHash = await hashSessionToken(body.token);
+          this.state.storage.sql.exec('DELETE FROM sessions WHERE token_hash = ?', tokenHash);
+        }
+        return jsonResponse({ ok: true });
+      }
+
+      // POST /verify (internal session check called by Worker)
+      if (method === 'POST' && path === '/verify') {
+        const body = await parseJsonBody<{ token?: string; requiredRole?: UserRole }>(request);
+        if (!body?.token) {
+          return errorResponse(401, 'UNAUTHORIZED', '缺少认证令牌');
+        }
+        const tokenHash = await hashSessionToken(body.token);
+        const rows = this.state.storage.sql
+          .exec<SessionRow>('SELECT * FROM sessions WHERE token_hash = ?', tokenHash)
+          .toArray();
+        if (rows.length === 0) {
+          return errorResponse(401, 'AUTH_REVOKED', '会话已失效或已被重置，请重新登录');
+        }
+        const session = rows[0];
+        if (Number(session.expires_at) < now) {
+          this.state.storage.sql.exec('DELETE FROM sessions WHERE token_hash = ?', tokenHash);
+          return errorResponse(401, 'UNAUTHORIZED', '会话已过期，请重新登录');
+        }
+        const user = this.getUserById(session.user_id);
+        if (!user || user.status !== 'active') {
+          this.state.storage.sql.exec('DELETE FROM sessions WHERE token_hash = ?', tokenHash);
+          return errorResponse(401, 'AUTH_REVOKED', '账号槽位已被重置，请重新初始化连接');
+        }
+        if (body.requiredRole === 'admin' && user.role !== 'admin') {
+          return errorResponse(403, 'FORBIDDEN', '仅管理员可执行此操作');
+        }
+        const verified: VerifiedSession = {
+          role: user.role === 'admin' ? 'admin' : 'user',
+          userId: user.id,
+          vaultId: user.vault_id,
+          username: user.username,
+          deviceId: session.device_id,
+          quotaBytes: Number(user.quota_bytes),
+          maxFileBytes: Number(user.max_file_bytes),
+        };
+        return jsonResponse(verified);
+      }
+
+      // POST /pairing/create (3-minute one-time short code)
+      if (method === 'POST' && path === '/pairing/create') {
+        const body = await parseJsonBody<CreatePairingRequest & { userId?: string }>(request);
+        if (!body?.userId) {
+          return errorResponse(400, 'BAD_REQUEST', '缺少 userId');
+        }
+        const user = this.getUserById(body.userId);
+        if (!user || user.status !== 'active') {
+          return errorResponse(401, 'AUTH_REVOKED', '用户状态无效');
+        }
+        // Clean up expired or consumed pairing codes
+        this.state.storage.sql.exec(
+          'DELETE FROM pairing_sessions WHERE expires_at < ? OR consumed = 1',
+          now,
+        );
+        const pairingCode = randomShortCode(8);
+        const expiresAt = now + PAIRING_TTL_MS;
+        this.state.storage.sql.exec(
+          `INSERT INTO pairing_sessions (code, user_id, vault_id, username, encrypted_payload, expires_at, consumed, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, 0, ?)`,
+          pairingCode,
+          user.id,
+          user.vault_id,
+          user.username,
+          body.encryptedPayload ?? null,
+          expiresAt,
+          now,
+        );
+        const res: CreatePairingResponse = {
+          pairingCode,
+          expiresAt,
+          ttlSeconds: PAIRING_TTL_SECONDS,
+        };
+        return jsonResponse(res, 201);
+      }
+
+      // POST /pairing/exchange (single-use redemption -> destroys code immediately)
+      if (method === 'POST' && path === '/pairing/exchange') {
+        const body = await parseJsonBody<Partial<ExchangePairingRequest>>(request);
+        if (!body?.pairingCode) {
+          return errorResponse(400, 'BAD_REQUEST', '请提供配对短码');
+        }
+        const code = body.pairingCode.trim().toUpperCase();
+        const rows = this.state.storage.sql
+          .exec<PairingRow>('SELECT * FROM pairing_sessions WHERE code = ?', code)
+          .toArray();
+        if (rows.length === 0) {
+          return errorResponse(404, 'PAIRING_INVALID', '配对码无效或已被使用');
+        }
+        const row = rows[0];
+        // Always delete immediately on attempt if expired or valid (strictly one-time)
+        this.state.storage.sql.exec('DELETE FROM pairing_sessions WHERE code = ?', code);
+        if (Number(row.consumed) === 1) {
+          return errorResponse(410, 'PAIRING_INVALID', '配对码已被使用，请重新生成');
+        }
+        if (Number(row.expires_at) < now) {
+          return errorResponse(410, 'PAIRING_EXPIRED', '配对码已超过 3 分钟有效期，请重新生成');
+        }
+
+        const user = this.getUserById(row.user_id);
+        if (!user || user.status !== 'active') {
+          return errorResponse(401, 'AUTH_REVOKED', '关联账号已失效');
+        }
+
+        this.state.storage.sql.exec('UPDATE users SET last_active_at = ? WHERE id = ?', now, user.id);
+        const refreshed = this.getUserById(user.id)!;
+        const session = await this.issueSession({
+          user: refreshed,
+          deviceName: body.deviceName ?? 'Paired Device',
+          now,
+        });
+
+        const res: ExchangePairingResponse = {
+          user: this.toUserProfile(refreshed),
+          token: session.token,
+          deviceId: session.deviceId,
+          salt: refreshed.kdf_salt,
+          keyCheck: refreshed.key_check,
+          ...(refreshed.wrapped_vault_key ? { wrappedVaultKey: refreshed.wrapped_vault_key } : {}),
+          ...(refreshed.recovery_wrapped_vault_key
+            ? { recoveryWrappedVaultKey: refreshed.recovery_wrapped_vault_key }
+            : {}),
+          ...(row.encrypted_payload ? { encryptedPayload: row.encrypted_payload } : {}),
+        };
+        return jsonResponse(res);
+      }
+
+      // GET /admin/users (strictly metadata only — NEVER any filenames or note contents)
+      if (method === 'GET' && path === '/admin/users') {
+        const rows = this.state.storage.sql
+          .exec<UserRow>('SELECT * FROM users ORDER BY created_at DESC')
+          .toArray();
+        const users = rows.map((r) => this.toAdminUserSummary(r));
+        const totalUsedBytes = users.reduce((sum, u) => sum + u.usedBytes, 0);
+        const res: AdminListUsersResponse = { users, totalUsedBytes };
+        return jsonResponse(res);
+      }
+
+      // PATCH /admin/users/:userId/quota
+      if (method === 'PATCH' && path.startsWith('/admin/users/') && path.endsWith('/quota')) {
+        const userId = decodeURIComponent(path.slice('/admin/users/'.length, -'/quota'.length));
+        const user = this.getUserById(userId);
+        if (!user) {
+          return errorResponse(404, 'NOT_FOUND', '用户不存在');
+        }
+        const body = await parseJsonBody<AdminUpdateQuotaRequest>(request);
+        if (!body) {
+          return errorResponse(400, 'BAD_REQUEST', '无效请求体');
+        }
+        const quotaBytes =
+          typeof body.quotaBytes === 'number' && Number.isFinite(body.quotaBytes) && body.quotaBytes >= 1024
+            ? Math.floor(body.quotaBytes)
+            : Number(user.quota_bytes);
+        const maxFileBytes =
+          typeof body.maxFileBytes === 'number' &&
+          Number.isFinite(body.maxFileBytes) &&
+          body.maxFileBytes >= 1024
+            ? Math.floor(body.maxFileBytes)
+            : Number(user.max_file_bytes);
+
+        this.state.storage.sql.exec(
+          'UPDATE users SET quota_bytes = ?, max_file_bytes = ? WHERE id = ?',
+          quotaBytes,
+          maxFileBytes,
+          userId,
+        );
+        const updated = this.getUserById(userId)!;
+        const res: AdminUpdateQuotaResponse = { user: this.toAdminUserSummary(updated) };
+        return jsonResponse(res);
+      }
+
+      // POST /admin/users/:userId/reset
+      if (method === 'POST' && path.startsWith('/admin/users/') && path.endsWith('/reset')) {
+        const userId = decodeURIComponent(path.slice('/admin/users/'.length, -'/reset'.length));
+        const user = this.getUserById(userId);
+        if (!user) {
+          return errorResponse(404, 'NOT_FOUND', '用户不存在');
+        }
+        const body = (await parseJsonBody<AdminResetUserRequest>(request)) ?? {};
+        const countRows = this.state.storage.sql
+          .exec<{ c: number }>('SELECT COUNT(*) AS c FROM sessions WHERE user_id = ?', userId)
+          .toArray();
+        const revokedSessions = Number(countRows[0]?.c ?? 0);
+
+        this.state.storage.sql.exec('DELETE FROM sessions WHERE user_id = ?', userId);
+        this.state.storage.sql.exec('DELETE FROM pairing_sessions WHERE user_id = ?', userId);
+
+        let inviteCode: string | undefined;
+        const oldVaultId = user.vault_id;
+        if (body.deleteUser) {
+          this.state.storage.sql.exec('DELETE FROM users WHERE id = ?', userId);
+        } else {
+          const newVaultId = randomId('vlt');
+          this.state.storage.sql.exec(
+            `UPDATE users
+             SET vault_id = ?, auth_hash = '', auth_salt = '', kdf_salt = '', key_check = '',
+                 wrapped_vault_key = NULL, recovery_wrapped_vault_key = NULL,
+                 used_bytes = 0, status = 'reset_pending', last_active_at = ?
+             WHERE id = ?`,
+            newVaultId,
+            now,
+            userId,
+          );
+          inviteCode = randomShortCode(10);
+          const expiresAt = now + DEFAULT_INVITE_TTL_DAYS * 24 * 60 * 60 * 1000;
+          this.state.storage.sql.exec(
+            `INSERT INTO invites (code, created_by, max_uses, used_count, quota_bytes, max_file_bytes, expires_at, revoked, target_username, note, created_at)
+             VALUES (?, 'admin', 1, 0, ?, ?, ?, 0, ?, ?, ?)`,
+            inviteCode,
+            Number(user.quota_bytes),
+            Number(user.max_file_bytes),
+            expiresAt,
+            user.username,
+            `重置专用 (${user.username})`,
+            now,
+          );
+        }
+
+        return jsonResponse({
+          userId: user.id,
+          username: user.username,
+          vaultId: oldVaultId,
+          freedBytes: Number(user.used_bytes),
+          revokedSessions,
+          ...(inviteCode ? { inviteCode } : {}),
+        });
+      }
+
+      // GET /admin/invites
+      if (method === 'GET' && path === '/admin/invites') {
+        const rows = this.state.storage.sql
+          .exec<InviteRow>('SELECT * FROM invites ORDER BY created_at DESC')
+          .toArray();
+        const res: AdminListInvitesResponse = {
+          invites: rows.map((r) => this.toInviteRecord(r)),
+        };
+        return jsonResponse(res);
+      }
+
+      // POST /admin/invites
+      if (method === 'POST' && path === '/admin/invites') {
+        const body =
+          (await parseJsonBody<AdminCreateInviteRequest & { createdBy?: string }>(request)) ?? {};
+        const maxUses = Math.max(
+          1,
+          Math.min(100, Math.floor(body.maxUses ?? DEFAULT_INVITE_MAX_USES)),
+        );
+        const expiresInDays = Math.max(
+          1,
+          Math.min(365, Math.floor(body.expiresInDays ?? DEFAULT_INVITE_TTL_DAYS)),
+        );
+        const quotaBytes = Math.max(
+          1024,
+          Math.floor(body.quotaBytes ?? DEFAULT_USER_QUOTA_BYTES),
+        );
+        const maxFileBytes = Math.max(
+          1024,
+          Math.floor(body.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES),
+        );
+        const code = randomShortCode(10);
+        const expiresAt = now + expiresInDays * 24 * 60 * 60 * 1000;
+        this.state.storage.sql.exec(
+          `INSERT INTO invites (code, created_by, max_uses, used_count, quota_bytes, max_file_bytes, expires_at, revoked, target_username, note, created_at)
+           VALUES (?, ?, ?, 0, ?, ?, ?, 0, NULL, ?, ?)`,
+          code,
+          body.createdBy ?? 'admin',
+          maxUses,
+          quotaBytes,
+          maxFileBytes,
+          expiresAt,
+          body.note ?? null,
+          now,
+        );
+        const row = this.state.storage.sql
+          .exec<InviteRow>('SELECT * FROM invites WHERE code = ?', code)
+          .toArray()[0];
+        return jsonResponse({ invite: this.toInviteRecord(row) }, 201);
+      }
+
+      // DELETE /admin/invites/:code
+      if (method === 'DELETE' && path.startsWith('/admin/invites/')) {
+        const code = decodeURIComponent(path.slice('/admin/invites/'.length));
+        this.state.storage.sql.exec('UPDATE invites SET revoked = 1 WHERE code = ?', code);
+        const res: AdminRevokeInviteResponse = { code, revoked: true };
+        return jsonResponse(res);
+      }
+
+      // POST /_internal/usage
+      if (method === 'POST' && path === '/_internal/usage') {
+        const body = await parseJsonBody<{ userId?: string; usedBytes?: number; activeAt?: number }>(
+          request,
+        );
+        if (body?.userId) {
+          if (typeof body.usedBytes === 'number' && Number.isFinite(body.usedBytes)) {
+            this.state.storage.sql.exec(
+              'UPDATE users SET used_bytes = ?, last_active_at = ? WHERE id = ?',
+              Math.max(0, Math.floor(body.usedBytes)),
+              body.activeAt ?? now,
+              body.userId,
+            );
+          } else {
+            this.state.storage.sql.exec(
+              'UPDATE users SET last_active_at = ? WHERE id = ?',
+              body.activeAt ?? now,
+              body.userId,
+            );
+          }
+        }
+        return jsonResponse({ ok: true });
+      }
+
+      return errorResponse(404, 'NOT_FOUND', 'AuthDO route not found');
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Internal error';
+      return errorResponse(500, 'INTERNAL_ERROR', message);
+    }
+  }
+}

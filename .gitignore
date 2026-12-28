@@ -1,0 +1,29 @@
+# Dependencies
+node_modules/
+
+# Build outputs (note: root main.js & styles.css are Obsidian BRAT/release artifacts)
+packages/*/dist/
+server/dist/
+plugin/dist/
+*.tsbuildinfo
+
+# Cloudflare Wrangler
+.wrangler/
+.dev.vars
+wrangler.local.toml
+
+# Test & coverage
+coverage/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
+*.swp
+*.swo

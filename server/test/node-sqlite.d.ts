@@ -1,0 +1,26 @@
+declare module 'node:sqlite' {
+  export interface StatementResultingChanges {
+    changes: number | bigint;
+    lastInsertRowid: number | bigint;
+  }
+
+  export interface StatementSync {
+    all(...anonymousParameters: unknown[]): Record<string, unknown>[];
+    get(...anonymousParameters: unknown[]): Record<string, unknown> | undefined;
+    run(...anonymousParameters: unknown[]): StatementResultingChanges;
+  }
+
+  export class DatabaseSync {
+    constructor(location: string);
+    exec(sql: string): void;
+    prepare(sql: string): StatementSync;
+    close(): void;
+  }
+}
+
+declare module 'node:vm' {
+  export function runInNewContext(code: string, contextObject?: Record<string, unknown>): unknown;
+  const vm: { runInNewContext: typeof runInNewContext };
+  export default vm;
+}
+

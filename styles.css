@@ -1,0 +1,450 @@
+/* Edge Sync — Restrained, zero-noise, tabular-nums UI styles */
+
+.edge-sync-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Status bar / mobile top bar single universal icon */
+.edge-sync-status-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 4px;
+  cursor: pointer;
+  color: var(--text-muted);
+  transition: color 180ms ease, opacity 180ms ease;
+}
+
+.edge-sync-status-btn:hover {
+  color: var(--text-normal);
+}
+
+.edge-sync-icon {
+  display: block;
+  flex-shrink: 0;
+}
+
+.edge-sync-icon-idle {
+  opacity: 0.65;
+}
+
+.edge-sync-icon-muted {
+  opacity: 0.45;
+}
+
+.edge-sync-icon-syncing {
+  color: var(--text-normal);
+  opacity: 0.85;
+  animation: edge-sync-spin 2.4s linear infinite;
+}
+
+.edge-sync-icon-warning {
+  color: var(--text-warning, #d97706);
+}
+
+.edge-sync-icon-alert {
+  color: var(--text-error, #dc2626);
+}
+
+@keyframes edge-sync-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Minimalist alert/status popover modal: Icon > Short Title > Scope Subtitle > Single Primary Button */
+.edge-sync-panel-modal {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 6px 2px;
+}
+
+.edge-sync-panel-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+}
+
+.edge-sync-panel-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--text-normal);
+}
+
+.edge-sync-panel-scope {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.edge-sync-panel-progress {
+  width: 100%;
+  font-size: 12px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.edge-sync-panel-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 6px;
+  width: 100%;
+}
+
+/* Settings Page: strictly 2 harmonious sections */
+.edge-sync-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.edge-sync-card {
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 10px;
+  padding: 18px 20px;
+  background: var(--background-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.edge-sync-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.edge-sync-identity {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-normal);
+  word-break: break-all;
+}
+
+.edge-sync-quota-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.edge-sync-quota-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: 12px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.edge-sync-quota-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--background-modifier-border);
+  overflow: hidden;
+}
+
+.edge-sync-quota-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--interactive-accent);
+  transition: width 200ms ease;
+}
+
+.edge-sync-quota-fill.is-warn {
+  background: var(--text-warning, #d97706);
+}
+
+.edge-sync-quota-fill.is-full {
+  background: var(--text-error, #dc2626);
+}
+
+.edge-sync-pair-row {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+
+.edge-sync-pair-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.edge-sync-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.edge-sync-link-btn {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.edge-sync-link-btn:hover {
+  color: var(--text-normal);
+}
+
+.edge-sync-conflict-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--text-warning, #d97706);
+  background: var(--background-primary);
+  font-size: 13px;
+}
+
+.edge-sync-error-inline {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-error, #dc2626);
+}
+
+/* Folded Scope <details> section */
+.edge-sync-scope-details {
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 10px;
+  background: var(--background-primary);
+  overflow: hidden;
+}
+
+.edge-sync-scope-summary {
+  padding: 14px 20px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text-normal);
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.edge-sync-scope-summary::-webkit-details-marker {
+  display: none;
+}
+
+.edge-sync-scope-summary::after {
+  content: "▸";
+  font-size: 12px;
+  color: var(--text-muted);
+  transition: transform 150ms ease;
+}
+
+.edge-sync-scope-details[open] .edge-sync-scope-summary::after {
+  transform: rotate(90deg);
+}
+
+.edge-sync-scope-body {
+  padding: 4px 20px 16px;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.edge-sync-scope-body .setting-item {
+  border-top: 1px solid var(--background-modifier-border);
+  padding: 14px 0;
+}
+
+.edge-sync-scope-body .setting-item:first-child {
+  border-top: none;
+}
+
+.edge-sync-ignore-textarea {
+  width: 100%;
+  min-height: 76px;
+  font-family: var(--font-monospace);
+  font-size: 12px;
+  resize: vertical;
+}
+
+/* QR Pairing Modal */
+.edge-sync-qr-modal {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  text-align: center;
+}
+
+.edge-sync-qr-box {
+  width: 220px;
+  height: 220px;
+  padding: 10px;
+  border-radius: 10px;
+  background: #ffffff;
+  border: 1px solid var(--background-modifier-border);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.edge-sync-qr-box svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.edge-sync-qr-code-text {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  font-family: var(--font-monospace);
+  font-size: 12px;
+  word-break: break-all;
+  user-select: all;
+}
+
+.edge-sync-countdown {
+  font-size: 13px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Manual Login Modal */
+.edge-sync-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.edge-sync-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.edge-sync-field label {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.edge-sync-field input {
+  width: 100%;
+}
+
+/* File Sync History Modal (On-demand via context menu & command palette) */
+.edge-sync-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 240px;
+  overflow-y: auto;
+  margin-bottom: 12px;
+}
+
+.edge-sync-history-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.edge-sync-history-item.is-selected {
+  border-color: var(--interactive-accent);
+  background: var(--background-secondary);
+}
+
+.edge-sync-history-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.edge-sync-history-time {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-normal);
+}
+
+.edge-sync-history-size {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.edge-sync-diff-box {
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 8px;
+  background: var(--background-secondary);
+  max-height: 260px;
+  overflow: auto;
+  padding: 8px 10px;
+  font-family: var(--font-monospace);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.edge-sync-diff-line {
+  padding: 0 4px;
+  border-radius: 2px;
+}
+
+.edge-sync-diff-line.is-add {
+  background: rgba(34, 197, 94, 0.16);
+}
+
+.edge-sync-diff-line.is-del {
+  background: rgba(239, 68, 68, 0.16);
+}
+
+/* Conflict Modal */
+.edge-sync-conflict-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.edge-sync-conflict-item {
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 8px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.edge-sync-conflict-paths {
+  font-size: 12px;
+  color: var(--text-muted);
+  word-break: break-all;
+}
+
+.edge-sync-conflict-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}

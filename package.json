@@ -1,0 +1,28 @@
+{
+  "name": "obsidian-edge-sync",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Zero-knowledge end-to-end encrypted Obsidian sync on Cloudflare Workers + SQLite Durable Objects.",
+  "workspaces": [
+    "packages/*",
+    "server",
+    "plugin"
+  ],
+  "scripts": {
+    "build:protocol": "npm --workspace=@edge-sync/protocol run build",
+    "build:plugin": "npm --workspace=@edge-sync/plugin run build",
+    "build": "npm run build:protocol && npm run build:plugin",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "test:protocol": "npm --workspace=@edge-sync/protocol run test",
+    "test:server": "npm --workspace=@edge-sync/server run test",
+    "test:plugin": "npm --workspace=@edge-sync/plugin run test"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.2",
+    "vitest": "^3.0.9"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

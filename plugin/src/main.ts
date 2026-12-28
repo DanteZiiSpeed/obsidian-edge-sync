@@ -1,0 +1,461 @@
+import { Platform, Plugin, TFile, type Menu, type TAbstractFile } from "obsidian";
+import { DEEP_LINK_ACTION } from "@edge-sync/protocol";
+import { EdgeSyncApiClient } from "./api-client";
+import {
+  createDevicePairingSession,
+  loginWithMasterPassword,
+  PasswordCheckError,
+  redeemPairingPayload,
+  type AuthSessionCredentials,
+} from "./auth";
+import { bytesToUtf8 } from "./format";
+import { RealtimeClient } from "./realtime";
+import { isTextFilePath, SyncEngine } from "./sync-engine";
+import {
+  createDefaultSettings,
+  createDefaultSyncState,
+  isPaired,
+  type ConflictRecord,
+  type EdgeSyncSettings,
+  type HistoryVersionItem,
+  type PersistedPluginData,
+  type SyncPersistentState,
+  type SyncStatusState,
+} from "./types";
+import { ConflictModal } from "./ui/conflict-modal";
+import type { PairingSessionResult, PluginUIController } from "./ui/controller";
+import { FileHistoryModal } from "./ui/history-modal";
+import { EdgeSyncSettingTab } from "./ui/settings-tab";
+import { StatusIndicator } from "./ui/status-indicator";
+import { ObsidianVaultIO } from "./vault-fs";
+
+const OBSIDIAN_POLL_INTERVAL_MS = 30_000;
+
+export default class EdgeSyncPlugin extends Plugin implements PluginUIController {
+  private syncSettings!: EdgeSyncSettings;
+  private syncState!: SyncPersistentState;
+  private api!: EdgeSyncApiClient;
+  private vaultIO!: ObsidianVaultIO;
+  private syncEngine!: SyncEngine;
+  private realtime: RealtimeClient | null = null;
+  private statusIndicator: StatusIndicator | null = null;
+  private settingTab: EdgeSyncSettingTab | null = null;
+  private readonly statusListeners = new Set<(status: SyncStatusState) => void>();
+  private obsidianPollTimer: number | null = null;
+
+  get isMobile(): boolean {
+    return Platform.isMobile;
+  }
+
+  async onload(): Promise<void> {
+    await this.loadPersistedData();
+
+    this.vaultIO = new ObsidianVaultIO(this.app);
+    this.api = new EdgeSyncApiClient({
+      serverUrl: this.syncSettings.serverUrl,
+      token: this.syncSettings.token,
+      deviceId: this.syncSettings.deviceId,
+    });
+
+    this.syncEngine = new SyncEngine({
+      vaultIO: this.vaultIO,
+      api: this.api,
+      getSettings: () => this.syncSettings,
+      state: this.syncState,
+      saveState: () => this.savePersistedData(),
+      onStatusChange: (status) => {
+        for (const listener of this.statusListeners) {
+          listener(status);
+        }
+      },
+      onAuthRevoked: () => {
+        this.realtime?.disconnect();
+      },
+    });
+
+    // 1. Single universal SVG status indicator (Desktop status bar / Mobile ribbon top bar)
+    const statusHost = Platform.isMobile
+      ? this.addRibbonIcon("cloud", "Edge Sync", () => {})
+      : this.addStatusBarItem();
+    this.statusIndicator = new StatusIndicator(this, statusHost);
+
+    // 2. Restrained 2-section Settings Tab
+    this.settingTab = new EdgeSyncSettingTab(this, this);
+    this.addSettingTab(this.settingTab);
+
+    // 3. One-click pairing handler: obsidian://edge-sync-pair?...
+    this.registerObsidianProtocolHandler(DEEP_LINK_ACTION, async (params) => {
+      try {
+        await this.applyCredentials(
+          await redeemPairingPayload(this.api, params, this.syncSettings.deviceName)
+        );
+        this.settingTab?.display();
+      } catch (err) {
+        if (err instanceof PasswordCheckError) {
+          this.emitCustomStatus({
+            phase: "password_error",
+            title: "主密码或密钥校验失败",
+            scope: err.message,
+            conflictCount: this.syncState.conflicts.length,
+          });
+        } else {
+          this.emitCustomStatus({
+            phase: "error",
+            title: "配对失败",
+            scope: err instanceof Error ? err.message : "配对链接无效或已过期。",
+            conflictCount: this.syncState.conflicts.length,
+          });
+        }
+      }
+    });
+
+    // 4. Vault file watchers (anti-ping-pong protected inside SyncEngine)
+    this.registerEvent(
+      this.app.vault.on("create", (file: TAbstractFile) => {
+        if (file instanceof TFile) {
+          this.syncEngine.handleVaultEvent("create", file.path);
+        }
+      })
+    );
+    this.registerEvent(
+      this.app.vault.on("modify", (file: TAbstractFile) => {
+        if (file instanceof TFile) {
+          this.syncEngine.handleVaultEvent("modify", file.path);
+        }
+      })
+    );
+    this.registerEvent(
+      this.app.vault.on("delete", (file: TAbstractFile) => {
+        if (file instanceof TFile) {
+          this.syncEngine.handleVaultEvent("delete", file.path);
+        }
+      })
+    );
+    this.registerEvent(
+      this.app.vault.on("rename", (file: TAbstractFile, oldPath: string) => {
+        if (file instanceof TFile) {
+          this.syncEngine.handleVaultRename(oldPath, file.path);
+        }
+      })
+    );
+
+    // 5. On-demand "查看同步历史": ONLY in file context menu & Command Palette (zero main-UI buttons)
+    this.registerEvent(
+      this.app.workspace.on("file-menu", (menu: Menu, file: TAbstractFile) => {
+        if (!(file instanceof TFile) || !isPaired(this.syncSettings)) return;
+        menu.addItem((item) => {
+          item
+            .setTitle("查看同步历史")
+            .setIcon("history")
+            .onClick(() => {
+              new FileHistoryModal(this, file.path).open();
+            });
+        });
+      })
+    );
+
+    this.addCommand({
+      id: "view-file-sync-history",
+      name: "查看当前文件同步历史",
+      checkCallback: (checking: boolean) => {
+        const activeFile = this.app.workspace.getActiveFile();
+        if (!activeFile || !isPaired(this.syncSettings)) return false;
+        if (!checking) {
+          new FileHistoryModal(this, activeFile.path).open();
+        }
+        return true;
+      },
+    });
+
+    // 6. Mobile & Desktop resume listeners: instant silent WS reconnect + incremental pull
+    this.registerDomEvent(document, "visibilitychange", () => {
+      if (document.visibilityState === "visible" && isPaired(this.syncSettings) && !this.syncEngine.isPaused()) {
+        this.realtime?.reconnectNow();
+        void this.syncEngine.pullOnly();
+        if (this.syncSettings.syncObsidianConfig) {
+          void this.syncEngine.scanObsidianConfigChanges();
+        }
+      }
+    });
+
+    this.registerDomEvent(window, "online", () => {
+      if (isPaired(this.syncSettings) && !this.syncEngine.isPaused()) {
+        this.realtime?.reconnectNow();
+        void this.syncEngine.syncNow();
+      }
+    });
+
+    this.registerDomEvent(window, "offline", () => {
+      this.syncEngine.markOffline();
+    });
+
+    // 7. Start realtime + initial sync when workspace layout is ready
+    this.app.workspace.onLayoutReady(() => {
+      if (isPaired(this.syncSettings)) {
+        this.startSessionServices();
+      }
+    });
+  }
+
+  onunload(): void {
+    if (this.obsidianPollTimer !== null) {
+      window.clearInterval(this.obsidianPollTimer);
+      this.obsidianPollTimer = null;
+    }
+    this.realtime?.dispose();
+    this.realtime = null;
+    this.syncEngine?.dispose();
+    this.statusIndicator?.destroy();
+    this.statusIndicator = null;
+    this.statusListeners.clear();
+  }
+
+  private async loadPersistedData(): Promise<void> {
+    const raw = (await this.loadData()) as Partial<PersistedPluginData> | null;
+    const defaults = createDefaultSettings(Platform.isMobile);
+    this.syncSettings = {
+      ...defaults,
+      ...(raw?.settings ?? {}),
+      customIgnorePaths: Array.isArray(raw?.settings?.customIgnorePaths)
+        ? raw.settings.customIgnorePaths
+        : defaults.customIgnorePaths,
+    };
+
+    const defaultState = createDefaultSyncState();
+    this.syncState = {
+      ...defaultState,
+      ...(raw?.syncState ?? {}),
+      files: raw?.syncState?.files ?? {},
+      baseSnapshots: raw?.syncState?.baseSnapshots ?? {},
+      skippedPaths: raw?.syncState?.skippedPaths ?? {},
+      conflicts: Array.isArray(raw?.syncState?.conflicts) ? raw.syncState.conflicts : [],
+    };
+  }
+
+  private async savePersistedData(): Promise<void> {
+    const payload: PersistedPluginData = {
+      settings: this.syncSettings,
+      syncState: this.syncState,
+    };
+    await this.saveData(payload);
+  }
+
+  private startSessionServices(): void {
+    this.api.updateConfig({
+      serverUrl: this.syncSettings.serverUrl,
+      token: this.syncSettings.token,
+      deviceId: this.syncSettings.deviceId,
+    });
+    this.syncEngine.resume();
+
+    if (!this.realtime) {
+      this.realtime = new RealtimeClient({
+        serverUrl: this.syncSettings.serverUrl,
+        token: this.syncSettings.token,
+        deviceId: this.syncSettings.deviceId,
+        callbacks: {
+          onSyncNotify: () => {
+            void this.syncEngine.pullOnly();
+          },
+          onQuotaExceeded: (msg) => {
+            this.syncState.usedBytes = msg.usedBytes;
+            this.syncState.quotaBytes = msg.quotaBytes;
+            this.syncEngine.markQuotaExceeded(msg.message);
+          },
+          onAuthRevoked: (msg) => {
+            this.syncEngine.pauseForAuthRevoked(
+              msg.message || "账号已被重置或授权已吊销，同步已暂停，本地笔记完全保留。"
+            );
+          },
+        },
+      });
+    } else {
+      this.realtime.updateCredentials(
+        this.syncSettings.serverUrl,
+        this.syncSettings.token,
+        this.syncSettings.deviceId
+      );
+    }
+
+    this.realtime.connect();
+    this.startObsidianPollingIfEnabled();
+
+    void (async () => {
+      await this.syncEngine.scanLocalChanges();
+      await this.syncEngine.syncNow();
+    })();
+  }
+
+  private startObsidianPollingIfEnabled(): void {
+    if (this.obsidianPollTimer !== null) {
+      window.clearInterval(this.obsidianPollTimer);
+      this.obsidianPollTimer = null;
+    }
+    if (!this.syncSettings.syncObsidianConfig || !isPaired(this.syncSettings)) {
+      return;
+    }
+    this.obsidianPollTimer = window.setInterval(() => {
+      if (document.visibilityState === "visible" && !this.syncEngine.isPaused()) {
+        void this.syncEngine.scanObsidianConfigChanges();
+      }
+    }, OBSIDIAN_POLL_INTERVAL_MS);
+  }
+
+  private async applyCredentials(creds: AuthSessionCredentials): Promise<void> {
+    const vaultChanged =
+      (Boolean(this.syncSettings.vaultId) && this.syncSettings.vaultId !== creds.vaultId) ||
+      (Boolean(this.syncSettings.vaultKeyB64) && this.syncSettings.vaultKeyB64 !== creds.vaultKeyB64) ||
+      (Boolean(this.syncSettings.salt) && this.syncSettings.salt !== creds.salt) ||
+      this.syncEngine.getStatus().phase === "auth_revoked" ||
+      this.syncEngine.isPaused();
+
+    this.syncSettings.serverUrl = creds.serverUrl;
+    this.syncSettings.username = creds.username;
+    this.syncSettings.token = creds.token;
+    this.syncSettings.deviceId = creds.deviceId;
+    this.syncSettings.vaultId = creds.vaultId;
+    this.syncSettings.vaultKeyB64 = creds.vaultKeyB64;
+    this.syncSettings.salt = creds.salt;
+    this.syncSettings.keyCheck = creds.keyCheck;
+
+    if (vaultChanged) {
+      // Switching vault / key / recovering from admin reset: reset sync cursor without touching local files
+      this.syncEngine.resetCursorForReinit();
+    }
+
+    this.syncState.usedBytes = creds.usedBytes;
+    this.syncState.quotaBytes = creds.quotaBytes;
+    this.syncState.maxFileBytes = creds.maxFileBytes;
+
+    await this.savePersistedData();
+    this.startSessionServices();
+  }
+
+  private emitCustomStatus(status: SyncStatusState): void {
+    for (const listener of this.statusListeners) {
+      listener(status);
+    }
+  }
+
+  // ---- PluginUIController Implementation ----
+
+  getSettings(): EdgeSyncSettings {
+    return this.syncSettings;
+  }
+
+  getSyncState(): SyncPersistentState {
+    return this.syncState;
+  }
+
+  getStatus(): SyncStatusState {
+    return this.syncEngine.getStatus();
+  }
+
+  onStatusChange(listener: (status: SyncStatusState) => void): () => void {
+    this.statusListeners.add(listener);
+    return () => {
+      this.statusListeners.delete(listener);
+    };
+  }
+
+  async connectWithPairingInput(rawInput: string): Promise<void> {
+    const creds = await redeemPairingPayload(this.api, rawInput, this.syncSettings.deviceName);
+    await this.applyCredentials(creds);
+  }
+
+  async connectWithPassword(
+    serverUrl: string,
+    username: string,
+    masterPassword: string
+  ): Promise<void> {
+    const creds = await loginWithMasterPassword(
+      this.api,
+      serverUrl,
+      username,
+      masterPassword,
+      this.syncSettings.deviceName
+    );
+    await this.applyCredentials(creds);
+  }
+
+  async createPairingSession(): Promise<PairingSessionResult> {
+    return createDevicePairingSession(this.api, this.syncSettings);
+  }
+
+  async disconnect(): Promise<void> {
+    this.realtime?.disconnect();
+    this.syncEngine.clearTimers();
+    this.syncSettings.token = "";
+    this.syncSettings.vaultKeyB64 = "";
+    this.syncSettings.keyCheck = "";
+    await this.savePersistedData();
+    this.syncEngine.resume();
+  }
+
+  openSettings(): void {
+    const setting = (this.app as unknown as {
+      setting?: { open: () => void; openTabById: (id: string) => void };
+    }).setting;
+    if (setting) {
+      setting.open();
+      setting.openTabById(this.manifest.id);
+    }
+  }
+
+  openConflictModal(): void {
+    new ConflictModal(this).open();
+  }
+
+  async triggerSyncNow(): Promise<void> {
+    if (!isPaired(this.syncSettings)) return;
+    this.realtime?.reconnectNow();
+    await this.syncEngine.scanLocalChanges();
+    await this.syncEngine.syncNow();
+  }
+
+  async updateScopeSettings(
+    patch: Partial<
+      Pick<EdgeSyncSettings, "syncObsidianConfig" | "maxFileSizeMB" | "customIgnorePaths">
+    >
+  ): Promise<void> {
+    Object.assign(this.syncSettings, patch);
+    await this.savePersistedData();
+    this.startObsidianPollingIfEnabled();
+    if (patch.syncObsidianConfig && isPaired(this.syncSettings)) {
+      await this.syncEngine.scanObsidianConfigChanges();
+    }
+  }
+
+  async getFileHistory(path: string): Promise<HistoryVersionItem[]> {
+    return this.syncEngine.getFileHistory(path);
+  }
+
+  async fetchHistoryContent(item: HistoryVersionItem): Promise<string | null> {
+    return this.syncEngine.fetchHistoryContent(item);
+  }
+
+  async readCurrentFileText(path: string): Promise<string | null> {
+    if (!isTextFilePath(path)) return null;
+    if (!(await this.vaultIO.exists(path))) return null;
+    const bytes = await this.vaultIO.readBinary(path);
+    return bytesToUtf8(bytes);
+  }
+
+  async restoreHistoryVersion(path: string, item: HistoryVersionItem): Promise<void> {
+    await this.syncEngine.restoreHistoryVersion(path, item);
+  }
+
+  async resolveConflict(
+    record: ConflictRecord,
+    keepAction: "keep_both" | "delete_conflict_copy"
+  ): Promise<void> {
+    await this.syncEngine.resolveConflictRecord(record.conflictPath, keepAction);
+  }
+
+  async openFileInWorkspace(path: string): Promise<void> {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (file instanceof TFile) {
+      await this.app.workspace.getLeaf(true).openFile(file);
+    }
+  }
+}

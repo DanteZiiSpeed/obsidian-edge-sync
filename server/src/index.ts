@@ -1,0 +1,538 @@
+import type {
+  AdminCreateInviteResponse,
+  AdminListInvitesResponse,
+  AdminListUsersResponse,
+  AdminResetUserResponse,
+  AdminUpdateQuotaResponse,
+  BootstrapResponse,
+  InviteRecord,
+  InviteRegisterResponse,
+  LoginResponse,
+  ReinitVaultResponse,
+  ServerStatusResponse,
+  UserRole,
+} from '@edge-sync/protocol';
+import { AuthDO } from './auth-do';
+import type { DOStubLike, Env } from './env';
+import {
+  clearSessionCookie,
+  CORS_HEADERS,
+  errorResponse,
+  extractBearerToken,
+  htmlResponse,
+  jsonResponse,
+  makeSessionCookie,
+  parseCookies,
+  parseJsonBody,
+} from './http';
+import type { VerifiedSession } from './types';
+import { VaultDO } from './vault-do';
+import {
+  renderAdminPage,
+  renderBootstrapPage,
+  renderInvitePage,
+  renderPortalPage,
+} from './web-ui';
+
+export { AuthDO, VaultDO };
+
+const AUTH_DO_NAME = 'global-auth';
+const ADMIN_COOKIE_NAME = 'edge_sync_admin';
+
+function getAuthStub(env: Env): DOStubLike {
+  return env.AUTH_DO.get(env.AUTH_DO.idFromName(AUTH_DO_NAME));
+}
+
+function getVaultStub(env: Env, vaultId: string): DOStubLike {
+  return env.VAULT_DO.get(env.VAULT_DO.idFromName(vaultId));
+}
+
+async function verifyToken(
+  env: Env,
+  token: string | null,
+  requiredRole?: UserRole,
+): Promise<{ ok: true; session: VerifiedSession } | { ok: false; response: Response }> {
+  if (!token) {
+    return { ok: false, response: errorResponse(401, 'UNAUTHORIZED', '缺少认证令牌') };
+  }
+  const auth = getAuthStub(env);
+  const res = await auth.fetch('http://auth/verify', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token, requiredRole }),
+  });
+  if (!res.ok) {
+    return { ok: false, response: res };
+  }
+  const session = (await res.json()) as VerifiedSession;
+  return { ok: true, session };
+}
+
+function extractAdminToken(request: Request): string | null {
+  const bearer = extractBearerToken(request);
+  if (bearer) return bearer;
+  const cookies = parseCookies(request);
+  return cookies[ADMIN_COOKIE_NAME] ?? null;
+}
+
+function isSecureRequest(url: URL): boolean {
+  return url.protocol === 'https:';
+}
+
+async function reportUsage(
+  env: Env,
+  ctx: ExecutionContext | undefined,
+  userId: string,
+  usedBytes?: number,
+): Promise<void> {
+  const auth = getAuthStub(env);
+  const p = auth
+    .fetch('http://auth/_internal/usage', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId, usedBytes, activeAt: Date.now() }),
+    })
+    .then(() => undefined)
+    .catch(() => undefined);
+  if (ctx && typeof ctx.waitUntil === 'function') {
+    ctx.waitUntil(p);
+  } else {
+    await p;
+  }
+}
+
+export async function handleRequest(
+  request: Request,
+  env: Env,
+  ctx?: ExecutionContext,
+): Promise<Response> {
+  const url = new URL(request.url);
+  const path = url.pathname;
+  const method = request.method.toUpperCase();
+
+  // CORS Preflight
+  if (method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: CORS_HEADERS });
+  }
+
+  // Health check
+  if (method === 'GET' && path === '/api/health') {
+    return jsonResponse({ ok: true, service: 'obsidian-edge-sync' });
+  }
+
+  const auth = getAuthStub(env);
+  const secure = isSecureRequest(url);
+
+  // =========================================================================
+  // Embedded SSR Web UI Pages (zero frontend build step)
+  // =========================================================================
+  if (method === 'GET' && path === '/') {
+    const statusRes = await auth.fetch('http://auth/status');
+    const statusData = (await statusRes.json()) as ServerStatusResponse;
+    if (!statusData.bootstrapped) {
+      return htmlResponse(renderBootstrapPage());
+    }
+    const defaultTab = url.searchParams.get('tab') === 'admin' ? 'admin' : 'user';
+    return htmlResponse(renderPortalPage(defaultTab));
+  }
+
+  if (method === 'GET' && path.startsWith('/invite/')) {
+    const code = decodeURIComponent(path.slice('/invite/'.length)).trim();
+    const res = await auth.fetch(`http://auth/invite/${encodeURIComponent(code)}`);
+    if (!res.ok) {
+      return htmlResponse(renderInvitePage({ code, valid: false, reason: '邀请码不存在' }), 404);
+    }
+    const info = (await res.json()) as {
+      valid: boolean;
+      expired: boolean;
+      exhausted: boolean;
+      revoked: boolean;
+      quotaBytes: number;
+      maxFileBytes: number;
+      targetUsername: string | null;
+    };
+    const reason = info.revoked
+      ? '该邀请链接已被管理员撤销'
+      : info.expired
+        ? '该邀请链接已过期'
+        : info.exhausted
+          ? '该邀请链接可用名额已满'
+          : undefined;
+    return htmlResponse(
+      renderInvitePage({
+        code,
+        valid: info.valid,
+        reason,
+        quotaBytes: info.quotaBytes,
+        maxFileBytes: info.maxFileBytes,
+        targetUsername: info.targetUsername,
+      }),
+      info.valid ? 200 : 410,
+    );
+  }
+
+  if (method === 'GET' && path === '/admin') {
+    const adminToken = extractAdminToken(request);
+    const verified = await verifyToken(env, adminToken, 'admin');
+    if (!verified.ok) {
+      return new Response(null, {
+        status: 302,
+        headers: { Location: '/?tab=admin', 'Cache-Control': 'no-store' },
+      });
+    }
+    const [usersRes, invitesRes] = await Promise.all([
+      auth.fetch('http://auth/admin/users'),
+      auth.fetch('http://auth/admin/invites'),
+    ]);
+    const usersData = (await usersRes.json()) as AdminListUsersResponse;
+    const invitesData = (await invitesRes.json()) as AdminListInvitesResponse;
+    return htmlResponse(
+      renderAdminPage({
+        adminUsername: verified.session.username,
+        users: usersData.users,
+        invites: invitesData.invites,
+        totalUsedBytes: usersData.totalUsedBytes,
+        origin: url.origin,
+      }),
+    );
+  }
+
+  // =========================================================================
+  // Auth / Bootstrap / Invite / Pairing REST APIs
+  // =========================================================================
+  if (method === 'GET' && path === '/api/status') {
+    return auth.fetch('http://auth/status');
+  }
+
+  if (method === 'POST' && path === '/api/bootstrap') {
+    const res = await auth.fetch('http://auth/bootstrap', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: await request.text(),
+    });
+    if (!res.ok) return res;
+    const data = (await res.json()) as BootstrapResponse;
+    const vault = getVaultStub(env, data.user.vaultId);
+    await vault.fetch('http://vault/_internal/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        quotaBytes: data.user.quotaBytes,
+        maxFileBytes: data.user.maxFileBytes,
+      }),
+    });
+    return jsonResponse(data, 201, {
+      'Set-Cookie': makeSessionCookie(ADMIN_COOKIE_NAME, data.token, 86400, secure),
+    });
+  }
+
+  if (method === 'GET' && path === '/api/auth/salt') {
+    return auth.fetch(`http://auth/salt${url.search}`);
+  }
+
+  if (method === 'GET' && path.startsWith('/api/auth/invite/')) {
+    const code = encodeURIComponent(path.slice('/api/auth/invite/'.length));
+    return auth.fetch(`http://auth/invite/${code}`);
+  }
+
+  if (method === 'POST' && path === '/api/auth/register') {
+    const res = await auth.fetch('http://auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: await request.text(),
+    });
+    if (!res.ok) return res;
+    const data = (await res.json()) as InviteRegisterResponse;
+    const vault = getVaultStub(env, data.user.vaultId);
+    await vault.fetch('http://vault/_internal/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        quotaBytes: data.user.quotaBytes,
+        maxFileBytes: data.user.maxFileBytes,
+      }),
+    });
+    return jsonResponse(data, 201);
+  }
+
+  if (method === 'POST' && path === '/api/auth/reinit') {
+    const res = await auth.fetch('http://auth/reinit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: await request.text(),
+    });
+    if (!res.ok) return res;
+    const data = (await res.json()) as ReinitVaultResponse;
+    const vault = getVaultStub(env, data.user.vaultId);
+    await vault.fetch('http://vault/_internal/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        quotaBytes: data.user.quotaBytes,
+        maxFileBytes: data.user.maxFileBytes,
+      }),
+    });
+    return jsonResponse(data, 200);
+  }
+
+  if (method === 'POST' && path === '/api/auth/login') {
+    const res = await auth.fetch('http://auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: await request.text(),
+    });
+    if (!res.ok) return res;
+    const data = (await res.json()) as LoginResponse;
+    const extraHeaders: Record<string, string> = {};
+    if (data.user.role === 'admin') {
+      extraHeaders['Set-Cookie'] = makeSessionCookie(ADMIN_COOKIE_NAME, data.token, 86400, secure);
+    }
+    return jsonResponse(data, 200, extraHeaders);
+  }
+
+  if (method === 'POST' && path === '/api/auth/logout') {
+    const token = extractBearerToken(request) ?? parseCookies(request)[ADMIN_COOKIE_NAME] ?? null;
+    if (token) {
+      await auth.fetch('http://auth/logout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token }),
+      });
+    }
+    return jsonResponse({ ok: true }, 200, {
+      'Set-Cookie': clearSessionCookie(ADMIN_COOKIE_NAME, secure),
+    });
+  }
+
+  if (method === 'POST' && path === '/api/pairing/create') {
+    const verified = await verifyToken(env, extractBearerToken(request));
+    if (!verified.ok) return verified.response;
+    const body = (await parseJsonBody<{ deviceName?: string; encryptedPayload?: string }>(request)) ?? {};
+    return auth.fetch('http://auth/pairing/create', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        userId: verified.session.userId,
+        deviceName: body.deviceName,
+        encryptedPayload: body.encryptedPayload,
+      }),
+    });
+  }
+
+  if (method === 'POST' && path === '/api/pairing/exchange') {
+    return auth.fetch('http://auth/pairing/exchange', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: await request.text(),
+    });
+  }
+
+  // =========================================================================
+  // Admin APIs (/api/admin/*)
+  // =========================================================================
+  if (path.startsWith('/api/admin/')) {
+    const verified = await verifyToken(env, extractAdminToken(request), 'admin');
+    if (!verified.ok) return verified.response;
+
+    if (method === 'GET' && path === '/api/admin/users') {
+      return auth.fetch('http://auth/admin/users');
+    }
+
+    if (method === 'PATCH' && path.startsWith('/api/admin/users/') && path.endsWith('/quota')) {
+      const targetPath = path.slice('/api'.length);
+      const res = await auth.fetch(`http://auth${targetPath}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: await request.text(),
+      });
+      if (!res.ok) return res;
+      const data = (await res.json()) as AdminUpdateQuotaResponse;
+      const vault = getVaultStub(env, data.user.vaultId);
+      await vault.fetch('http://vault/_internal/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          quotaBytes: data.user.quotaBytes,
+          maxFileBytes: data.user.maxFileBytes,
+        }),
+      });
+      return jsonResponse(data);
+    }
+
+    if (method === 'POST' && path.startsWith('/api/admin/users/') && path.endsWith('/reset')) {
+      const targetPath = path.slice('/api'.length);
+      const res = await auth.fetch(`http://auth${targetPath}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: await request.text(),
+      });
+      if (!res.ok) return res;
+      const raw = (await res.json()) as {
+        userId: string;
+        username: string;
+        vaultId: string;
+        freedBytes: number;
+        revokedSessions: number;
+        inviteCode?: string;
+      };
+      const vault = getVaultStub(env, raw.vaultId);
+      const wipeRes = await vault.fetch('http://vault/_internal/wipe', { method: 'POST' });
+      const wipeData = (await wipeRes.json()) as { freedBytes?: number };
+
+      const out: AdminResetUserResponse = {
+        userId: raw.userId,
+        username: raw.username,
+        freedBytes: Math.max(raw.freedBytes, wipeData.freedBytes ?? 0),
+        revokedSessions: raw.revokedSessions,
+        ...(raw.inviteCode
+          ? {
+              inviteCode: raw.inviteCode,
+              inviteUrl: `${url.origin}/invite/${raw.inviteCode}`,
+            }
+          : {}),
+      };
+      return jsonResponse(out);
+    }
+
+    if (method === 'GET' && path === '/api/admin/invites') {
+      return auth.fetch('http://auth/admin/invites');
+    }
+
+    if (method === 'POST' && path === '/api/admin/invites') {
+      const body = (await parseJsonBody<Record<string, unknown>>(request)) ?? {};
+      const res = await auth.fetch('http://auth/admin/invites', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...body, createdBy: verified.session.username }),
+      });
+      if (!res.ok) return res;
+      const data = (await res.json()) as { invite: InviteRecord };
+      const out: AdminCreateInviteResponse = {
+        invite: data.invite,
+        inviteUrl: `${url.origin}/invite/${data.invite.code}`,
+      };
+      return jsonResponse(out, 201);
+    }
+
+    if (method === 'DELETE' && path.startsWith('/api/admin/invites/')) {
+      const targetPath = path.slice('/api'.length);
+      return auth.fetch(`http://auth${targetPath}`, { method: 'DELETE' });
+    }
+
+    return errorResponse(404, 'NOT_FOUND', 'Admin route not found');
+  }
+
+  // =========================================================================
+  // Vault Sync APIs (per-user isolated VaultDO)
+  // =========================================================================
+  if (path.startsWith('/api/vault/')) {
+    const token =
+      extractBearerToken(request) ??
+      (path === '/api/vault/ws' ? url.searchParams.get('token') : null);
+    const verified = await verifyToken(env, token);
+    if (!verified.ok) return verified.response;
+
+    const { vaultId, userId, deviceId, quotaBytes, maxFileBytes } = verified.session;
+    const vault = getVaultStub(env, vaultId);
+    const subPath = path.slice('/api/vault'.length);
+
+    const forwardHeaders = new Headers(request.headers);
+    forwardHeaders.set('X-User-Id', userId);
+    forwardHeaders.set('X-Quota-Bytes', String(quotaBytes));
+    forwardHeaders.set('X-Max-File-Bytes', String(maxFileBytes));
+    if (!forwardHeaders.get('X-Device-Id')) {
+      forwardHeaders.set('X-Device-Id', deviceId);
+    }
+
+    // WebSocket Hibernation upgrade
+    if (method === 'GET' && subPath === '/ws') {
+      const wsUrl = new URL(`http://vault/ws${url.search}`);
+      if (!wsUrl.searchParams.get('deviceId')) {
+        wsUrl.searchParams.set('deviceId', deviceId);
+      }
+      return vault.fetch(
+        new Request(wsUrl.toString(), {
+          method: 'GET',
+          headers: forwardHeaders,
+        }),
+      );
+    }
+
+    if (method === 'GET' && subPath === '/quota') {
+      return vault.fetch('http://vault/quota', {
+        method: 'GET',
+        headers: forwardHeaders,
+      });
+    }
+
+    if (method === 'GET' && subPath === '/changes') {
+      const res = await vault.fetch(`http://vault/changes${url.search}`, {
+        method: 'GET',
+        headers: forwardHeaders,
+      });
+      if (res.ok) {
+        const cloned = (await res.clone().json()) as { usedBytes?: number };
+        await reportUsage(env, ctx, userId, cloned.usedBytes);
+      }
+      return res;
+    }
+
+    if (method === 'POST' && subPath === '/chunks/exists') {
+      return vault.fetch('http://vault/chunks/exists', {
+        method: 'POST',
+        headers: forwardHeaders,
+        body: await request.text(),
+      });
+    }
+
+    if (method === 'PUT' && subPath.startsWith('/chunks/')) {
+      const res = await vault.fetch(`http://vault${subPath}`, {
+        method: 'PUT',
+        headers: forwardHeaders,
+        body: await request.arrayBuffer(),
+      });
+      if (res.ok) {
+        const cloned = (await res.clone().json()) as { usedBytes?: number };
+        await reportUsage(env, ctx, userId, cloned.usedBytes);
+      }
+      return res;
+    }
+
+    if (method === 'GET' && subPath.startsWith('/chunks/')) {
+      return vault.fetch(`http://vault${subPath}`, {
+        method: 'GET',
+        headers: forwardHeaders,
+      });
+    }
+
+    if (method === 'POST' && subPath === '/batch') {
+      const res = await vault.fetch('http://vault/batch', {
+        method: 'POST',
+        headers: forwardHeaders,
+        body: await request.text(),
+      });
+      if (res.ok) {
+        const cloned = (await res.clone().json()) as { usedBytes?: number };
+        await reportUsage(env, ctx, userId, cloned.usedBytes);
+      }
+      return res;
+    }
+
+    if (method === 'GET' && subPath.startsWith('/history/')) {
+      return vault.fetch(`http://vault${subPath}`, {
+        method: 'GET',
+        headers: forwardHeaders,
+      });
+    }
+
+    return errorResponse(404, 'NOT_FOUND', 'Vault route not found');
+  }
+
+  return errorResponse(404, 'NOT_FOUND', 'Route not found');
+}
+
+export default {
+  async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
+    return handleRequest(request, env, ctx);
+  },
+};

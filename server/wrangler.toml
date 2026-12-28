@@ -1,0 +1,18 @@
+# Obsidian Edge Sync - Cloudflare Workers + SQLite Durable Objects
+# Zero credit card required: strictly Cloudflare Free Plan (Workers + SQLite DO only).
+# NO R2 bindings, NO paid KV bindings.
+# First request auto-initializes SQLite tables via CREATE TABLE IF NOT EXISTS.
+
+name = "obsidian-edge-sync"
+main = "src/index.ts"
+compatibility_date = "2025-02-01"
+
+[durable_objects]
+bindings = [
+  { name = "AUTH_DO", class_name = "AuthDO" },
+  { name = "VAULT_DO", class_name = "VaultDO" }
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["AuthDO", "VaultDO"]
