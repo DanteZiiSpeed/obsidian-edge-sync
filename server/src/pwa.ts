@@ -97,6 +97,15 @@ self.addEventListener('fetch', (event) => {
   if (event.request.mode !== 'navigate') {
     return;
   }
+  var reqUrl;
+  try {
+    reqUrl = new URL(event.request.url);
+  } catch (_) {
+    return;
+  }
+  if ((reqUrl.protocol !== 'http:' && reqUrl.protocol !== 'https:') || reqUrl.origin !== self.location.origin) {
+    return;
+  }
   event.respondWith(
     fetch(event.request).catch(
       () =>

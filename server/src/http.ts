@@ -101,15 +101,32 @@ export function makeSessionCookie(
   maxAgeSeconds: number,
   secure: boolean,
 ): string {
+  const expiresAt =
+    maxAgeSeconds > 0
+      ? new Date(Date.now() + maxAgeSeconds * 1000).toUTCString()
+      : 'Thu, 01 Jan 1970 00:00:00 GMT';
   const parts = [
     `${name}=${encodeURIComponent(value)}`,
     'Path=/',
     'HttpOnly',
-    'SameSite=Strict',
+    'SameSite=Lax',
     `Max-Age=${maxAgeSeconds}`,
+    `Expires=${expiresAt}`,
   ];
   if (secure) parts.push('Secure');
   return parts.join('; ');
+}
+
+export function isSameOriginCookieMutationAllowed(request: Request, url: URL): boolean {
+  const origin = request.headers.get('Origin')?.trim();
+  if (origin) {
+    return origin === url.origin;
+  }
+  const fetchSite = request.headers.get('Sec-Fetch-Site')?.trim().toLowerCase();
+  if (fetchSite && fetchSite === 'cross-site') {
+    return false;
+  }
+  return true;
 }
 
 export function makePreferenceCookie(

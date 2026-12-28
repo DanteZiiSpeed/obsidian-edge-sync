@@ -1035,7 +1035,7 @@ describe('AuthDO & Admin & Pairing & Web UI', () => {
     expect(shortLogin.status).toBe(200);
     expect(shortLogin.headers.get('Set-Cookie')).toContain('Max-Age=86400');
 
-    // With rememberMe: true -> 30d (2592000s) Cookie
+    // With rememberMe: true -> 30d (2592000s) Cookie with SameSite=Lax & Expires for Android PWA cold launch
     const longLogin = await srv.fetch('/api/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1048,7 +1048,51 @@ describe('AuthDO & Admin & Pairing & Web UI', () => {
     expect(longLogin.status).toBe(200);
     const setCookie = longLogin.headers.get('Set-Cookie') ?? '';
     expect(setCookie).toContain('Max-Age=2592000');
+    expect(setCookie).toContain('SameSite=Lax');
+    expect(setCookie).toContain('Expires=');
     const cookiePair = setCookie.split(';')[0];
+
+    // Re-verifying master password inside admin pairing dialog (skipCookie: true) must NOT overwrite 30d cookie
+    const reverifyLogin = await srv.fetch('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookiePair },
+      body: JSON.stringify({
+        username: 'owner',
+        authSecret: adminCreds.authSecret,
+        skipCookie: true,
+      }),
+    });
+    expect(reverifyLogin.status).toBe(200);
+    expect(reverifyLogin.headers.get('Set-Cookie')).toBeNull();
+
+    // Cross-site Origin on cookie-authenticated mutation must be blocked (403 CSRF guard)
+    const crossSitePair = await srv.fetch('/api/pairing/create', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookiePair,
+        Origin: 'https://evil.example.com',
+      },
+      body: '{}',
+    });
+    expect(crossSitePair.status).toBe(403);
+
+    // Same-origin cookie-authenticated mutation succeeds
+    const sameOriginPair = await srv.fetch('/api/pairing/create', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookiePair,
+        Origin: 'https://sync.example.com',
+      },
+      body: '{}',
+    });
+    expect(sameOriginPair.status).toBe(201);
+
+    // Service Worker strictly scopes navigate interception to same-origin http/https
+    const swRes = await srv.fetch('/sw.js');
+    const swText = await swRes.text();
+    expect(swText).toContain("reqUrl.origin !== self.location.origin");
 
     // Opening PWA root '/' with valid admin cookie redirects 302 directly to /admin
     const rootRedirect = await srv.fetch('/', {

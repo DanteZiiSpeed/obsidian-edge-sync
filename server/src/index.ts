@@ -20,6 +20,7 @@ import {
   errorResponse,
   extractBearerToken,
   htmlResponse,
+  isSameOriginCookieMutationAllowed,
   jsonResponse,
   makePreferenceCookie,
   makeSessionCookie,
@@ -408,11 +409,14 @@ export async function handleRequest(
   if (method === 'POST' && path === '/api/auth/login') {
     const rawBody = await request.text();
     let rememberMe = false;
+    let skipCookie = false;
     try {
-      const parsed = JSON.parse(rawBody) as { rememberMe?: unknown };
+      const parsed = JSON.parse(rawBody) as { rememberMe?: unknown; skipCookie?: unknown };
       rememberMe = parsed?.rememberMe === true;
+      skipCookie = parsed?.skipCookie === true;
     } catch {
       rememberMe = false;
+      skipCookie = false;
     }
     const res = await auth.fetch('http://auth/login', {
       method: 'POST',
@@ -422,7 +426,7 @@ export async function handleRequest(
     if (!res.ok) return res;
     const data = await readJson<LoginResponse>(res);
     const extraHeaders: Record<string, string> = {};
-    if (data.user.role === 'admin') {
+    if (data.user.role === 'admin' && !skipCookie) {
       const maxAge = rememberMe ? ADMIN_COOKIE_REMEMBER_MAX_AGE : ADMIN_COOKIE_DEFAULT_MAX_AGE;
       extraHeaders['Set-Cookie'] = makeSessionCookie(ADMIN_COOKIE_NAME, data.token, maxAge, secure);
     }
@@ -430,7 +434,11 @@ export async function handleRequest(
   }
 
   if (method === 'POST' && path === '/api/auth/logout') {
-    const token = extractBearerToken(request) ?? cookies[ADMIN_COOKIE_NAME] ?? null;
+    const bearer = extractBearerToken(request);
+    if (!bearer && cookies[ADMIN_COOKIE_NAME] && !isSameOriginCookieMutationAllowed(request, url)) {
+      return errorResponse(403, 'FORBIDDEN', 'Cross-site request blocked');
+    }
+    const token = bearer ?? cookies[ADMIN_COOKIE_NAME] ?? null;
     if (token) {
       await auth.fetch('http://auth/logout', {
         method: 'POST',
@@ -444,7 +452,11 @@ export async function handleRequest(
   }
 
   if (method === 'POST' && path === '/api/pairing/create') {
-    const token = extractBearerToken(request) ?? cookies[ADMIN_COOKIE_NAME] ?? null;
+    const bearer = extractBearerToken(request);
+    if (!bearer && cookies[ADMIN_COOKIE_NAME] && !isSameOriginCookieMutationAllowed(request, url)) {
+      return errorResponse(403, 'FORBIDDEN', 'Cross-site request blocked');
+    }
+    const token = bearer ?? cookies[ADMIN_COOKIE_NAME] ?? null;
     const verified = await verifyToken(env, token);
     if (!verified.ok) return verified.response;
     const body = (await parseJsonBody<{ deviceName?: string; encryptedPayload?: string }>(request)) ?? {};
@@ -471,6 +483,16 @@ export async function handleRequest(
   // Admin APIs (/api/admin/*)
   // =========================================================================
   if (path.startsWith('/api/admin/')) {
+    const bearer = extractBearerToken(request);
+    if (
+      method !== 'GET' &&
+      method !== 'HEAD' &&
+      !bearer &&
+      cookies[ADMIN_COOKIE_NAME] &&
+      !isSameOriginCookieMutationAllowed(request, url)
+    ) {
+      return errorResponse(403, 'FORBIDDEN', 'Cross-site request blocked');
+    }
     const verified = await verifyToken(env, extractAdminToken(request), 'admin');
     if (!verified.ok) return verified.response;
 

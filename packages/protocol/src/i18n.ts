@@ -3,7 +3,7 @@
  * Zero Node.js dependencies.
  */
 
-export const SUPPORTED_LOCALES = ['zh-CN', 'en', 'ja', 'ko'] as const;
+export const SUPPORTED_LOCALES = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko'] as const;
 
 export type SupportedLocale = (typeof SUPPORTED_LOCALES)[number];
 
@@ -20,6 +20,18 @@ function matchSingleLocaleTag(rawTag: string): SupportedLocale | null {
   }
 
   // Exact / prefix matches for supported locales
+  if (
+    normalized === 'zh-hant' ||
+    normalized.startsWith('zh-hant-') ||
+    normalized === 'zh-tw' ||
+    normalized.startsWith('zh-tw-') ||
+    normalized === 'zh-hk' ||
+    normalized.startsWith('zh-hk-') ||
+    normalized === 'zh-mo' ||
+    normalized.startsWith('zh-mo-')
+  ) {
+    return 'zh-TW';
+  }
   if (
     normalized === 'zh' ||
     normalized.startsWith('zh-')

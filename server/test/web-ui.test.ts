@@ -41,6 +41,7 @@ interface BrowserEdgeSyncCrypto {
   wrapVaultKey(vaultKeyBytes: Uint8Array, kekBytes: Uint8Array): Promise<string>;
   encodePairingPayload(obj: Record<string, unknown>): string;
   buildPairingDeepLink(encodedPayload: string): string;
+  toObsidianLaunchHref(obsidianUri: string): string;
   buildPairingLandingUrl(input: {
     serverUrl: string;
     pairingCode: string;
@@ -50,7 +51,7 @@ interface BrowserEdgeSyncCrypto {
   makeQrSvg(text: string, px?: number): string;
 }
 
-function loadEmbeddedClientCrypto(): BrowserEdgeSyncCrypto {
+function loadEmbeddedClientCrypto(userAgent?: string): BrowserEdgeSyncCrypto {
   const html = renderPortalPage('', 'zh-CN');
   const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
   if (!scriptMatch) {
@@ -59,6 +60,7 @@ function loadEmbeddedClientCrypto(): BrowserEdgeSyncCrypto {
   const win: Record<string, unknown> = {};
   const sandbox = {
     window: win,
+    ...(userAgent ? { navigator: { userAgent } } : {}),
     crypto: globalThis.crypto,
     TextEncoder,
     TextDecoder,
@@ -149,7 +151,27 @@ describe('Embedded SSR Web UI v0.3.0: Account Capsule, 0ms i18n, /p/:code & PWA'
     expect(svg).toContain('</svg>');
   });
 
-  it('has complete 4-locale dictionaries (zh-CN, en, ja, ko) with zero missing or empty keys', () => {
+  it('converts obsidian:// links to Android Chrome intent:// URIs on Android while keeping obsidian:// on Desktop/iOS', () => {
+    const androidCrypto = loadEmbeddedClientCrypto(
+      'Mozilla/5.0 (Linux; Android 15; PJD110) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36',
+    );
+    const desktopCrypto = loadEmbeddedClientCrypto(
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+    );
+    const pairUri = 'obsidian://edge-sync-pair?payload=edgesync1%3Aabc';
+    const showUri = 'obsidian://show-plugin?id=edge-sync';
+
+    expect(androidCrypto.toObsidianLaunchHref(pairUri)).toBe(
+      'intent://edge-sync-pair?payload=edgesync1%3Aabc#Intent;scheme=obsidian;package=md.obsidian;end',
+    );
+    expect(androidCrypto.toObsidianLaunchHref(showUri)).toBe(
+      'intent://show-plugin?id=edge-sync#Intent;scheme=obsidian;package=md.obsidian;end',
+    );
+    expect(desktopCrypto.toObsidianLaunchHref(pairUri)).toBe(pairUri);
+    expect(desktopCrypto.toObsidianLaunchHref(showUri)).toBe(showUri);
+  });
+
+  it('has complete 5-locale dictionaries (zh-CN, zh-TW, en, ja, ko) with zero missing or empty keys', () => {
     const baseKeys = Object.keys(SERVER_TRANSLATIONS['zh-CN']).sort();
     expect(baseKeys.length).toBeGreaterThan(90);
     for (const locale of SERVER_LOCALES) {
@@ -371,8 +393,11 @@ describe('Embedded SSR Web UI v0.3.0: Account Capsule, 0ms i18n, /p/:code & PWA'
     expect(adminHtml).toContain('--modal-origin-y');
     expect(adminHtml).toContain('id="pd-qr-wait"');
     expect(adminHtml).toContain('id="pd-regen-btn"');
+    expect(adminHtml).toContain('id="pd-install-link"');
     expect(adminHtml).toContain('id="pd-fallback"');
     expect(adminHtml).toContain('id="pd-copy-hint"');
+    expect(adminHtml).toContain('skipCookie: true');
+    expect(adminHtml).not.toContain('window.location.href = deepLink');
     expect(adminHtml).not.toContain('id="pd-skeleton"');
     expect(adminHtml).not.toContain('id="pd-copy-raw"');
     expect(adminHtml).toContain('shimmer-text');
@@ -394,7 +419,7 @@ describe('Embedded SSR Web UI v0.3.0: Account Capsule, 0ms i18n, /p/:code & PWA'
     expect(portalHtml).toContain('autocomplete="current-password"');
   });
 
-  it('checks all pages across all 4 locales for zero flat lang buttons, zero prompt()/confirm(), valid data-i18n keys, and valid inline JS', () => {
+  it('checks all pages across all 5 locales for zero flat lang buttons, zero prompt()/confirm(), valid data-i18n keys, and valid inline JS', () => {
     for (const locale of SERVER_LOCALES) {
       const pages = [
         renderBootstrapPage(locale),

@@ -1230,6 +1230,36 @@ const CLIENT_CRYPTO_AND_QR_SCRIPT = `
   function buildPairingDeepLink(encodedPayload) {
     return 'obsidian://' + DEEP_LINK_ACTION + '?payload=' + encodeURIComponent(encodedPayload);
   }
+  function isAndroidBrowser() {
+    return typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent || '');
+  }
+  function toObsidianLaunchHref(obsidianUri) {
+    if (typeof obsidianUri !== 'string' || !obsidianUri.startsWith('obsidian://')) {
+      return obsidianUri;
+    }
+    if (!isAndroidBrowser()) {
+      return obsidianUri;
+    }
+    return 'intent://' + obsidianUri.slice('obsidian://'.length) + '#Intent;scheme=obsidian;package=md.obsidian;end';
+  }
+  function launchObsidianUri(obsidianUri) {
+    if (typeof document === 'undefined') return;
+    const href = toObsidianLaunchHref(obsidianUri);
+    const a = document.createElement('a');
+    a.href = href;
+    a.rel = 'noopener';
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { a.remove(); }, 1000);
+  }
+  function upgradeObsidianLinks() {
+    if (typeof document === 'undefined' || !isAndroidBrowser()) return;
+    document.querySelectorAll('a[data-obsidian-href]').forEach((el) => {
+      const raw = el.getAttribute('data-obsidian-href');
+      if (raw) el.setAttribute('href', toObsidianLaunchHref(raw));
+    });
+  }
   function buildPairingLandingUrl(input) {
     const origin = String(input.serverUrl || '').replace(/\\/+$/, '');
     const code = encodeURIComponent(String(input.pairingCode || '').trim());
@@ -1440,9 +1470,14 @@ const CLIENT_CRYPTO_AND_QR_SCRIPT = `
     wrapVaultKey,
     encodePairingPayload,
     buildPairingDeepLink,
+    isAndroidBrowser,
+    toObsidianLaunchHref,
+    launchObsidianUri,
+    upgradeObsidianLinks,
     buildPairingLandingUrl,
     makeQrSvg,
   };
+  upgradeObsidianLinks();
 })();
 </script>
 `;
@@ -1824,7 +1859,7 @@ export function renderPortalPage(prefillUsername = '', locale: ServerLocale = 'z
         <div id="pair-fallback" class="pair-fallback-box hidden">
           <span ${i18nAttr('pairFallbackHint')}>${escapeHtml(t.pairFallbackHint)}</span>
           <div class="row-end">
-            <a class="btn" href="${escapeHtml(`obsidian://show-plugin?id=${PLUGIN_ID}`)}" ${i18nAttr('pairOpenPluginBtn')}>${escapeHtml(t.pairOpenPluginBtn)}</a>
+            <a class="btn" data-obsidian-href="${escapeHtml(`obsidian://show-plugin?id=${PLUGIN_ID}`)}" href="${escapeHtml(`obsidian://show-plugin?id=${PLUGIN_ID}`)}" ${i18nAttr('pairOpenPluginBtn')}>${escapeHtml(t.pairOpenPluginBtn)}</a>
           </div>
         </div>
         <div id="pair-qr" class="qr-box"></div>
@@ -1986,7 +2021,7 @@ export function renderPortalPage(prefillUsername = '', locale: ServerLocale = 'z
         const portalDeepLinkBtn = document.getElementById('pair-deeplink');
         const portalFallbackEl = document.getElementById('pair-fallback');
         const portalCopyHintEl = document.getElementById('portal-copy-hint');
-        portalDeepLinkBtn.href = deepLink;
+        portalDeepLinkBtn.href = window.EdgeSyncCrypto.toObsidianLaunchHref(deepLink);
         portalDeepLinkBtn.onclick = () => {
           portalDeepLinkBtn.textContent = t('pairSendingObsidian');
           setTimeout(() => {
@@ -2070,7 +2105,7 @@ export function renderPairingLandingPage(params: {
               <span class="step-title" ${i18nAttr('landingStep1Title')}>${escapeHtml(t.landingStep1Title)}</span>
             </div>
             <p id="step1-note" class="step-note" ${i18nAttr('landingStep1Note')}>${escapeHtml(t.landingStep1Note)}</p>
-            <a id="land-install-btn" class="btn" href="${escapeHtml(officialPluginLink)}">${ICON_DOWNLOAD}<span ${i18nAttr('landingMobileOfficialBtn')}>${escapeHtml(t.landingMobileOfficialBtn)}</span></a>
+            <a id="land-install-btn" class="btn" data-obsidian-href="${escapeHtml(officialPluginLink)}" href="${escapeHtml(officialPluginLink)}">${ICON_DOWNLOAD}<span ${i18nAttr('landingMobileOfficialBtn')}>${escapeHtml(t.landingMobileOfficialBtn)}</span></a>
           </div>
 
           <div class="step-card" id="step-pair">
@@ -2153,7 +2188,7 @@ export function renderPairingLandingPage(params: {
               <p class="sub" style="margin:0" ${i18nAttr('landingMobileBratStep1')}>${escapeHtml(t.landingMobileBratStep1)}</p>
               <div class="code-box mono">${escapeHtml(GITHUB_REPO)}</div>
               <div class="row-between">
-                <a class="btn" href="${escapeHtml(bratPluginLink)}" ${i18nAttr('landingMobileBratOpenBtn')}>${escapeHtml(t.landingMobileBratOpenBtn)}</a>
+                <a class="btn" data-obsidian-href="${escapeHtml(bratPluginLink)}" href="${escapeHtml(bratPluginLink)}" ${i18nAttr('landingMobileBratOpenBtn')}>${escapeHtml(t.landingMobileBratOpenBtn)}</a>
                 <button type="button" data-copy-text="${escapeHtml(GITHUB_REPO)}" ${i18nAttr('landingMobileBratCopyRepo')}>${escapeHtml(t.landingMobileBratCopyRepo)}</button>
               </div>
               <p class="sub" style="margin:0" ${i18nAttr('landingStep2Return')}>${escapeHtml(t.landingStep2Return)}</p>
@@ -2274,7 +2309,7 @@ export function renderPairingLandingPage(params: {
       expiresAt: EXPIRES_AT,
     });
     const deepLink = window.EdgeSyncCrypto.buildPairingDeepLink(encoded);
-    openBtn.href = deepLink;
+    openBtn.href = window.EdgeSyncCrypto.toObsidianLaunchHref(deepLink);
 
     let openFallbackTimer = null;
     openBtn.addEventListener('click', () => {
@@ -2390,7 +2425,7 @@ export function renderInvitePage(params: {
       </div>
       <div class="step-card">
         <p class="step-note" ${i18nAttr('inviteInstallHint')}>${escapeHtml(t.inviteInstallHint)}</p>
-        <a class="btn" href="${escapeHtml(`obsidian://show-plugin?id=${PLUGIN_ID}`)}">${ICON_DOWNLOAD}<span ${i18nAttr('inviteInstallBtn')}>${escapeHtml(t.inviteInstallBtn)}</span></a>
+        <a class="btn" data-obsidian-href="${escapeHtml(`obsidian://show-plugin?id=${PLUGIN_ID}`)}" href="${escapeHtml(`obsidian://show-plugin?id=${PLUGIN_ID}`)}">${ICON_DOWNLOAD}<span ${i18nAttr('inviteInstallBtn')}>${escapeHtml(t.inviteInstallBtn)}</span></a>
       </div>
       <a id="deeplink" class="btn primary" href="#" ${i18nAttr('openObsidianPair')}>${escapeHtml(t.openObsidianPair)}</a>
       <p class="pair-hint-note" ${i18nAttr('pairActiveVaultNote')}>${escapeHtml(t.pairActiveVaultNote)}</p>
@@ -2504,7 +2539,7 @@ export function renderInvitePage(params: {
           username: regData.user.username,
         });
 
-        document.getElementById('deeplink').href = deepLink;
+        document.getElementById('deeplink').href = window.EdgeSyncCrypto.toObsidianLaunchHref(deepLink);
         document.getElementById('qr-box').innerHTML = window.EdgeSyncCrypto.makeQrSvg(landingUrl, 200);
         document.getElementById('rk-text').textContent = recovery.formatted;
         document.getElementById('reg-card').classList.add('hidden');
@@ -2801,10 +2836,14 @@ export function renderAdminPage(params: {
       <div id="pd-result" class="stack hidden">
         <a id="pd-deeplink" class="btn primary" href="#" ${i18nAttr('openObsidianPair')}>${escapeHtml(t.openObsidianPair)}</a>
         <p class="pair-hint-note" ${i18nAttr('pairActiveVaultNote')}>${escapeHtml(t.pairActiveVaultNote)}</p>
+        <p class="pair-hint-note">
+          <span ${i18nAttr('pairInstallPrefix')}>${escapeHtml(t.pairInstallPrefix)}</span>
+          <a id="pd-install-link" class="link-btn" data-obsidian-href="${escapeHtml(`obsidian://show-plugin?id=${PLUGIN_ID}`)}" href="${escapeHtml(`obsidian://show-plugin?id=${PLUGIN_ID}`)}" ${i18nAttr('pairInstallLink')}>${escapeHtml(t.pairInstallLink)}</a>
+        </p>
         <div id="pd-fallback" class="pair-fallback-box hidden">
           <span ${i18nAttr('pairFallbackHint')}>${escapeHtml(t.pairFallbackHint)}</span>
           <div class="row-end">
-            <a class="btn" href="${escapeHtml(`obsidian://show-plugin?id=${PLUGIN_ID}`)}" ${i18nAttr('pairOpenPluginBtn')}>${escapeHtml(t.pairOpenPluginBtn)}</a>
+            <a class="btn" data-obsidian-href="${escapeHtml(`obsidian://show-plugin?id=${PLUGIN_ID}`)}" href="${escapeHtml(`obsidian://show-plugin?id=${PLUGIN_ID}`)}" ${i18nAttr('pairOpenPluginBtn')}>${escapeHtml(t.pairOpenPluginBtn)}</a>
           </div>
         </div>
         <div class="qr-box">
@@ -3495,10 +3534,9 @@ export function renderAdminPage(params: {
       }
     }
 
-    function triggerPdDeepLink(deepLink) {
+    function armPdDeepLinkFeedback() {
       if (pdFallbackTimer) clearTimeout(pdFallbackTimer);
       pdDeepLinkBtn.textContent = t('pairSendingObsidian');
-      window.location.href = deepLink;
       pdFallbackTimer = setTimeout(() => {
         pdFallbackTimer = null;
         if (pairDialog.open && document.visibilityState === 'visible') {
@@ -3518,16 +3556,17 @@ export function renderAdminPage(params: {
     });
 
     pdDeepLinkBtn.addEventListener('click', async (e) => {
-      e.preventDefault();
       if (activePairLinks && activePairLinks.deepLink) {
-        triggerPdDeepLink(activePairLinks.deepLink);
+        armPdDeepLinkFeedback();
         return;
       }
+      e.preventDefault();
       if (pendingPairPromise) {
         pdDeepLinkBtn.textContent = t('pairSendingObsidian');
         const resolved = await pendingPairPromise;
         if (resolved && resolved.deepLink && pairDialog.open) {
-          triggerPdDeepLink(resolved.deepLink);
+          armPdDeepLinkFeedback();
+          window.EdgeSyncCrypto.launchObsidianUri(resolved.deepLink);
         } else if (pairDialog.open) {
           pdDeepLinkBtn.textContent = t('openObsidianPair');
         }
@@ -3562,7 +3601,7 @@ export function renderAdminPage(params: {
         username: ADMIN_USERNAME,
       });
       activePairLinks = { deepLink, landingUrl };
-      pdDeepLinkBtn.href = deepLink;
+      pdDeepLinkBtn.href = window.EdgeSyncCrypto.toObsidianLaunchHref(deepLink);
       pdDeepLinkBtn.textContent = t('openObsidianPair');
       pdQrEl.classList.remove('is-qr-ready');
       pdQrEl.innerHTML = window.EdgeSyncCrypto.makeQrSvg(landingUrl, 200);
@@ -3686,7 +3725,7 @@ export function renderAdminPage(params: {
         const loginRes = await fetch('/api/auth/login', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username: ADMIN_USERNAME, authSecret: derived.authSecret, deviceName: 'Admin Self Pair' }),
+          body: JSON.stringify({ username: ADMIN_USERNAME, authSecret: derived.authSecret, deviceName: 'Admin Self Pair', skipCookie: true }),
         });
         const loginData = await loginRes.json();
         if (!loginRes.ok) {

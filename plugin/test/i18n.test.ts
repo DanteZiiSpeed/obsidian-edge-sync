@@ -13,8 +13,8 @@ function extractPlaceholders(template: string): string[] {
   return Array.from(new Set(matches)).sort();
 }
 
-describe("Plugin 4-language i18n completeness", () => {
-  it("contains all 4 supported locales with zero missing keys and zero empty strings", () => {
+describe("Plugin 5-language i18n completeness", () => {
+  it("contains all 5 supported locales with zero missing keys and zero empty strings", () => {
     const baseKeys = Object.keys(I18N_DICTIONARIES["zh-CN"]).sort() as I18nKey[];
     expect(baseKeys.length).toBeGreaterThan(50);
 
@@ -37,8 +37,9 @@ describe("Plugin 4-language i18n completeness", () => {
     }
   });
 
-  it("interpolates parameters accurately across all 4 locales", () => {
+  it("interpolates parameters accurately across all 5 locales", () => {
     expect(translate("zh-CN", "login.rateLimited", { seconds: 30 })).toContain("30");
+    expect(translate("zh-TW", "login.rateLimited", { seconds: 30 })).toContain("30");
     expect(translate("en", "login.rateLimited", { seconds: 30 })).toContain("30");
     expect(translate("ja", "login.rateLimited", { seconds: 30 })).toContain("30");
     expect(translate("ko", "login.rateLimited", { seconds: 30 })).toContain("30");
@@ -50,6 +51,7 @@ describe("Plugin 4-language i18n completeness", () => {
 
   it("resolves explicit locales and auto fallback cleanly", () => {
     expect(resolveActiveLocale("zh-CN")).toBe("zh-CN");
+    expect(resolveActiveLocale("zh-TW")).toBe("zh-TW");
     expect(resolveActiveLocale("en")).toBe("en");
     expect(resolveActiveLocale("ja")).toBe("ja");
     expect(resolveActiveLocale("ko")).toBe("ko");

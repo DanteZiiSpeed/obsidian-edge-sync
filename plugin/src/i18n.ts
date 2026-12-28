@@ -182,6 +182,178 @@ const ZH_CN = {
 export type I18nKey = keyof typeof ZH_CN;
 export type I18nDictionary = Record<I18nKey, string>;
 
+const ZH_TW: I18nDictionary = {
+  // Status bar tooltips
+  "status.tip.unpaired": "Edge Sync：未連線",
+  "status.tip.idle": "Edge Sync",
+  "status.tip.syncing": "正在同步",
+  "status.tip.syncingChunks": "正在同步 · 區塊 {completed} / {total}",
+  "status.tip.offline": "已離線，等待網路恢復",
+  "status.tip.conflict": "存在 {count} 處檔案衝突",
+  "status.tip.quotaExceeded": "雲端空間已滿，同步已暫停",
+  "status.tip.authRevoked": "工作階段已失效，需要重新連線",
+  "status.tip.passwordError": "主密碼驗證失敗",
+  "status.tip.error": "同步異常",
+
+  // Status panel modal
+  "panel.unpaired.title": "尚未連線同步服務",
+  "panel.unpaired.scope": "目前筆記僅儲存在本裝置，連線後將開啟端到端加密同步。",
+  "panel.unpaired.action": "前往連線",
+
+  "panel.offline.title": "網路已中斷",
+  "panel.offline.scope": "本機編輯不受影響，待網路恢復後將自動補同步未上傳的變更。",
+  "panel.offline.action": "立即重試",
+
+  "panel.conflict.title": "發現 {count} 處編輯衝突",
+  "panel.conflict.scope": "已完整保留雙方內容並產生衝突副本，未遺失任何文字。",
+  "panel.conflict.action": "處理衝突",
+
+  "panel.quota.title": "雲端空間已達上限",
+  "panel.quota.scope": "新變更暫未上傳，已同步的歷史筆記不受影響。",
+  "panel.quota.action": "檢視空間與設定",
+
+  "panel.authRevoked.title": "裝置授權已失效",
+  "panel.authRevoked.scope": "同步已暫停，本機筆記完整保留。請重新配對或登入以繼續同步。",
+  "panel.authRevoked.action": "重新連線",
+
+  "panel.passwordError.title": "主密碼驗證未通過",
+  "panel.passwordError.scope": "已阻擋解密以避免亂碼，請確認主密碼或重新配對。",
+  "panel.passwordError.action": "前往設定",
+
+  "panel.error.title": "同步暫時中斷",
+  "panel.error.scope": "本機檔案安全無損，可稍後重試。",
+  "panel.error.action": "立即重試",
+
+  "panel.syncing.title": "正在同步",
+  "panel.syncing.scopeIdle": "正在檢查遠端增量變更。",
+  "panel.syncing.scopeChunks": "正在傳輸加密區塊（{completedChunks} / {totalChunks}），檔案 {completedFiles} / {totalFiles}。",
+  "panel.syncing.progress": "已傳區塊 {completedChunks} / {totalChunks} · 檔案 {completedFiles} / {totalFiles}",
+  "panel.syncing.action": "開啟同步設定",
+
+  "panel.idle.title": "已保持同步",
+  "panel.idle.scope": "目前倉庫與雲端狀態一致，無待處理異常。",
+  "panel.idle.action": "開啟同步設定",
+
+  // Settings page: Top connection card
+  "settings.connectTitle": "連線加密同步庫",
+  "settings.connectDesc": "在網頁管理台或已連線裝置複製配對連結，貼上後即可自動設定並開啟加密同步。",
+  "settings.pairPlaceholder": "貼上配對連結",
+  "settings.connect": "連線",
+  "settings.connecting": "連線中…",
+  "settings.emptyPairError": "請先貼上配對連結。",
+  "settings.pairFailed": "配對失敗，請確認配對連結尚未過期。",
+  "settings.deepLinkConnecting": "正在驗證配對連結並建立加密連線…",
+  "settings.deepLinkSuccess": "配對成功 · 已連線 {identity}，正在自動同步",
+  "settings.manualLoginBtn": "使用帳號與主密碼登入",
+  "settings.disconnect": "中斷連線",
+  "settings.cloudStorage": "雲端加密空間",
+  "settings.conflictBanner": "存在 {count} 處檔案衝突待處理",
+  "settings.resolveConflicts": "處理衝突",
+  "settings.syncNow": "立即同步",
+  "settings.syncingNow": "同步中…",
+  "settings.pairNewDevice": "配對新裝置",
+  "settings.statusLiveSynced": "即時已同步 · {count} 個檔案 · 最近 {time}",
+  "settings.statusConnectedCount": "已連線 · {count} 個檔案",
+  "settings.statusSyncingChunks": "同步中 · 區塊 {completed}/{total}",
+  "settings.statusSyncingCheck": "正在同步變更…",
+  "settings.statusOffline": "已離線 · 等待網路恢復",
+  "settings.statusConflict": "存在 {count} 處衝突 · 待處理",
+  "settings.statusPaused": "同步已暫停 · 需重新連線",
+  "settings.statusQuota": "雲端空間已滿 · 新變更暫未上傳",
+  "settings.statusError": "同步異常 · 點擊立即同步重試",
+  "settings.updateAvailable": "發現新版本 v{version}",
+  "settings.viewRelease": "檢視更新",
+
+  // Settings page: Folded sync scope
+  "settings.scopeSummary": "同步範圍",
+  "settings.scopeBadgeNotesOnly": "僅筆記 · ≤{maxMB} MB",
+  "settings.scopeBadgeWithConfig": "含設定 · ≤{maxMB} MB",
+  "settings.syncObsidianName": "同步外掛與外觀設定",
+  "settings.syncObsidianDesc": "同步設定目錄下的外掛與佈景主題設定；永遠排除 workspace*.json、鎖定檔、快取與本機權杖，系統鑰匙圈由裝置託管不同步。部分外掛變更需重啟生效。",
+  "settings.maxFileSizeName": "大附件略過門檻（MB）",
+  "settings.maxFileSizeDesc": "超過此大小的本機或遠端附件將自動略過傳輸，且絕不會反向刪除雲端既有檔案（目前平台預設 {defaultMB} MB）。",
+  "settings.customIgnoreName": "自訂忽略路徑",
+  "settings.customIgnoreDesc": "每行一條路徑或目錄前綴（例如 Private/ 或 *.tmp），符合的檔案不參與同步。",
+  "settings.languageName": "介面語言",
+  "settings.languageDesc": "預設自動跟隨 Obsidian 介面語言，也可手動指定顯示語言。",
+  "settings.languageAuto": "自動（跟隨 Obsidian）",
+
+  // Pairing QR Modal
+  "qr.title": "配對新裝置",
+  "qr.ariaLabel": "配對 QR Code",
+  "qr.generating": "正在產生 5 分鐘配對連結…",
+  "qr.createFailed": "產生配對連結失敗",
+  "qr.countdown": "連結有效期 {time}",
+  "qr.expired": "配對連結已過期",
+  "qr.hint": "用新裝置掃描 QR Code，或複製下方配對連結貼上到新裝置的 Edge Sync 設定中。連結僅可使用一次。",
+  "qr.copyLandingLink": "複製配對連結",
+  "qr.regenerate": "重新產生配對連結",
+  "qr.copied": "已複製",
+  "qr.rawCodeSummary": "複製裸配對碼（備用）",
+  "qr.copyRawCode": "複製裸配對碼",
+
+  // Manual Login Modal
+  "login.title": "使用主密碼登入",
+  "login.serverUrl": "同步服務位址",
+  "login.username": "使用者名稱",
+  "login.password": "主密碼（僅在本機衍生金鑰，絕不上傳）",
+  "login.passwordPlaceholder": "輸入主密碼",
+  "login.showPassword": "顯示主密碼",
+  "login.hidePassword": "隱藏主密碼",
+  "login.missingFields": "請完整填寫服務位址、使用者名稱與主密碼。",
+  "login.submit": "驗證並連線",
+  "login.submitting": "正在驗證主密碼…",
+  "login.failed": "連線失敗，請檢查設定。",
+  "login.rateLimited": "嘗試過於頻繁，請等待 {seconds} 秒後再試。",
+
+  // File History Modal & Menu / Command
+  "history.menuTitle": "檢視同步歷史",
+  "history.commandName": "檢視目前檔案同步歷史",
+  "history.modalTitle": "同步歷史 · {path}",
+  "history.loading": "正在讀取最近 10 個雲端版本…",
+  "history.loadFailed": "載入歷史紀錄失敗",
+  "history.decryptFailed": "無法解密此歷史版本",
+  "history.empty": "此檔案尚無雲端歷史版本。",
+  "history.versionDeleted": "版本 #{rev} · 已刪除",
+  "history.versionSize": "版本 #{rev} · {size}",
+  "history.restore": "還原此版本",
+  "history.restoring": "還原中…",
+  "history.restoreFailed": "還原失敗",
+  "history.decrypting": "正在解密版本內容…",
+  "history.deletedRecord": "此版本為刪除紀錄。",
+  "history.binaryNotice": "二進位檔案不支援文字差異預覽，可直接點擊「還原此版本」。",
+  "history.identical": "與目前本機內容完全一致。",
+
+  // Conflict Modal
+  "conflict.title": "檔案衝突處理",
+  "conflict.empty": "目前沒有待處理的衝突檔案。",
+  "conflict.desc": "同行編輯或二進位並行修改已分別保留於原檔案與衝突副本中，請對照後確認處理。",
+  "conflict.copyMeta": "衝突副本：{path} · {time}",
+  "conflict.openOriginal": "開啟原檔案",
+  "conflict.openCopy": "開啟衝突副本",
+  "conflict.deleteCopy": "已合併，刪除衝突副本",
+  "conflict.keepBoth": "保留兩份並忽略提醒",
+
+  // Disconnect confirmation modal
+  "disconnect.title": "中斷雲端同步？",
+  "disconnect.desc": "僅中斷目前裝置與雲端同步服務的連線並清除本機工作階段權杖，絕不會刪除任何本機筆記或雲端既有資料。",
+  "disconnect.cancel": "取消",
+  "disconnect.confirm": "確認中斷",
+
+  // Auth / Runtime errors
+  "error.passwordInvalid": "使用者名稱或主密碼不正確，請確認後重試。",
+  "error.keyCheckMismatch": "主密碼驗證失敗（keyCheck 不符），已攔截解密以防出現亂碼。",
+  "error.pairingExpired": "配對碼已過期或已失效，請重新產生。",
+  "error.pairingInvalid": "配對碼無效或已超過 5 分鐘有效期，請重新產生。",
+  "error.pairingMissingKey": "此配對連結缺少加密金鑰片段（#k=），請完整複製後重試或改用主密碼登入。",
+  "error.pairingUnrecognized": "未辨識到有效的配對連結，請完整複製後重試。",
+  "error.pairingKeyMismatch": "配對金鑰驗證失敗（keyCheck 不符），已拒絕連線。",
+  "error.pairingFailedTitle": "配對失敗",
+  "error.pairingFailedScope": "配對連結無效或已過期。",
+  "error.authRevoked": "帳號已被重設或授權已撤銷，同步已暫停，本機筆記完整保留。",
+  "error.rateLimited": "請求過於頻繁，請等待 {seconds} 秒後再試。",
+};
+
 const EN: I18nDictionary = {
   "status.tip.unpaired": "Edge Sync: Not connected",
   "status.tip.idle": "Edge Sync",
@@ -670,6 +842,7 @@ const KO: I18nDictionary = {
 
 export const I18N_DICTIONARIES: Record<SupportedLocale, I18nDictionary> = {
   "zh-CN": ZH_CN,
+  "zh-TW": ZH_TW,
   en: EN,
   ja: JA,
   ko: KO,
@@ -677,6 +850,7 @@ export const I18N_DICTIONARIES: Record<SupportedLocale, I18nDictionary> = {
 
 export const LANGUAGE_LABELS: Record<SupportedLocale, string> = {
   "zh-CN": "简体中文",
+  "zh-TW": "繁體中文",
   en: "English",
   ja: "日本語",
   ko: "한국어",
