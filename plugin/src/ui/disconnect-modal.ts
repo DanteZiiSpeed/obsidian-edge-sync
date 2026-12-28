@@ -42,11 +42,13 @@ export class DisconnectConfirmModal extends Modal {
       type: "button",
       text: this.controller.t("disconnect.confirm"),
     });
-    confirmBtn.addEventListener("click", async () => {
-      confirmBtn.disabled = true;
-      await this.controller.disconnect();
-      this.close();
-      this.onConfirmed();
+    confirmBtn.addEventListener("click", () => {
+      void (async () => {
+        confirmBtn.disabled = true;
+        await this.controller.disconnect();
+        this.close();
+        this.onConfirmed();
+      })();
     });
   }
 

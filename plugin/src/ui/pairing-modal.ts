@@ -21,8 +21,12 @@ export class PairingQrModal extends Modal {
     this.controller = controller;
   }
 
-  async onOpen(): Promise<void> {
+  onOpen(): void {
     this.renderLoading();
+    void this.loadSession();
+  }
+
+  private async loadSession(): Promise<void> {
     try {
       this.session = await this.controller.createPairingSession();
       this.renderSession();
@@ -92,17 +96,19 @@ export class PairingQrModal extends Modal {
       cls: "mod-cta edge-sync-full-btn",
       text: this.controller.t("qr.copyLandingLink"),
     });
-    copyLandingBtn.addEventListener("click", async () => {
-      if (!this.session) return;
-      try {
-        await navigator.clipboard.writeText(this.session.landingUrl);
-        copyLandingBtn.textContent = this.controller.t("qr.copied");
-        window.setTimeout(() => {
-          copyLandingBtn.textContent = this.controller.t("qr.copyLandingLink");
-        }, 1600);
-      } catch {
-        // Fallback: text box is already user-select: all
-      }
+    copyLandingBtn.addEventListener("click", () => {
+      void (async () => {
+        if (!this.session) return;
+        try {
+          await navigator.clipboard.writeText(this.session.landingUrl);
+          copyLandingBtn.textContent = this.controller.t("qr.copied");
+          window.setTimeout(() => {
+            copyLandingBtn.textContent = this.controller.t("qr.copyLandingLink");
+          }, 1600);
+        } catch {
+          // Fallback: text box is already user-select: all
+        }
+      })();
     });
 
     // Collapsible raw `edgesync1:...` pairing code fallback
@@ -120,17 +126,19 @@ export class PairingQrModal extends Modal {
       type: "button",
       text: this.controller.t("qr.copyRawCode"),
     });
-    copyRawBtn.addEventListener("click", async () => {
-      if (!this.session) return;
-      try {
-        await navigator.clipboard.writeText(this.session.rawPairingCode);
-        copyRawBtn.textContent = this.controller.t("qr.copied");
-        window.setTimeout(() => {
-          copyRawBtn.textContent = this.controller.t("qr.copyRawCode");
-        }, 1600);
-      } catch {
-        // Fallback: text box is selectable
-      }
+    copyRawBtn.addEventListener("click", () => {
+      void (async () => {
+        if (!this.session) return;
+        try {
+          await navigator.clipboard.writeText(this.session.rawPairingCode);
+          copyRawBtn.textContent = this.controller.t("qr.copied");
+          window.setTimeout(() => {
+            copyRawBtn.textContent = this.controller.t("qr.copyRawCode");
+          }, 1600);
+        } catch {
+          // Fallback: text box is selectable
+        }
+      })();
     });
   }
 
@@ -225,8 +233,9 @@ export class ManualLoginModal extends Modal {
       renderToggleIcon();
     });
 
-    const errEl = form.createEl("p", { cls: "edge-sync-error-inline edge-sync-tabular" });
-    errEl.style.display = "none";
+    const errEl = form.createEl("p", {
+      cls: "edge-sync-error-inline edge-sync-tabular edge-sync-hidden",
+    });
 
     const submitBtn = form.createEl("button", {
       cls: "mod-cta edge-sync-full-btn edge-sync-tabular",
@@ -247,13 +256,13 @@ export class ManualLoginModal extends Modal {
       const renderTick = () => {
         if (remaining <= 0) {
           clearCooldown();
-          errEl.style.display = "none";
+          errEl.addClass("edge-sync-hidden");
           submitBtn.disabled = false;
           submitBtn.textContent = this.controller.t("login.submit");
           return;
         }
         errEl.textContent = this.controller.t("login.rateLimited", { seconds: remaining });
-        errEl.style.display = "block";
+        errEl.removeClass("edge-sync-hidden");
         submitBtn.disabled = true;
         submitBtn.textContent = `${this.controller.t("login.submit")} (${remaining}s)`;
       };
@@ -264,40 +273,42 @@ export class ManualLoginModal extends Modal {
       }, 1000);
     };
 
-    form.addEventListener("submit", async (ev) => {
+    form.addEventListener("submit", (ev) => {
       ev.preventDefault();
-      clearCooldown();
-      errEl.style.display = "none";
-      const serverUrl = urlInput.value.trim();
-      const username = userInput.value.trim();
-      const password = passInput.value;
+      void (async () => {
+        clearCooldown();
+        errEl.addClass("edge-sync-hidden");
+        const serverUrl = urlInput.value.trim();
+        const username = userInput.value.trim();
+        const password = passInput.value;
 
-      if (!serverUrl || !username || !password) {
-        errEl.textContent = this.controller.t("login.missingFields");
-        errEl.style.display = "block";
-        return;
-      }
-
-      submitBtn.disabled = true;
-      submitBtn.textContent = this.controller.t("login.submitting");
-      try {
-        await this.controller.connectWithPassword(serverUrl, username, password);
-        this.close();
-        this.onSuccess();
-      } catch (err) {
-        if (err instanceof RateLimitError) {
-          startRateLimitCooldown(err.retryAfterSeconds);
+        if (!serverUrl || !username || !password) {
+          errEl.textContent = this.controller.t("login.missingFields");
+          errEl.removeClass("edge-sync-hidden");
           return;
         }
-        if (err instanceof ApiError && err.isRateLimited && err.retryAfterSeconds) {
-          startRateLimitCooldown(err.retryAfterSeconds);
-          return;
+
+        submitBtn.disabled = true;
+        submitBtn.textContent = this.controller.t("login.submitting");
+        try {
+          await this.controller.connectWithPassword(serverUrl, username, password);
+          this.close();
+          this.onSuccess();
+        } catch (err) {
+          if (err instanceof RateLimitError) {
+            startRateLimitCooldown(err.retryAfterSeconds);
+            return;
+          }
+          if (err instanceof ApiError && err.isRateLimited && err.retryAfterSeconds) {
+            startRateLimitCooldown(err.retryAfterSeconds);
+            return;
+          }
+          errEl.textContent = err instanceof Error ? err.message : this.controller.t("login.failed");
+          errEl.removeClass("edge-sync-hidden");
+          submitBtn.disabled = false;
+          submitBtn.textContent = this.controller.t("login.submit");
         }
-        errEl.textContent = err instanceof Error ? err.message : this.controller.t("login.failed");
-        errEl.style.display = "block";
-        submitBtn.disabled = false;
-        submitBtn.textContent = this.controller.t("login.submit");
-      }
+      })();
     });
   }
 

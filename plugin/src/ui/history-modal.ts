@@ -24,8 +24,12 @@ export class FileHistoryModal extends Modal {
     this.filePath = filePath;
   }
 
-  async onOpen(): Promise<void> {
+  onOpen(): void {
     this.renderLoading();
+    void this.loadHistory();
+  }
+
+  private async loadHistory(): Promise<void> {
     try {
       const [history, current] = await Promise.all([
         this.controller.getFileHistory(this.filePath),
@@ -119,20 +123,22 @@ export class FileHistoryModal extends Modal {
             : this.controller.t("history.restore"),
       });
       restoreBtn.disabled = item.deleted || this.restoring;
-      restoreBtn.addEventListener("click", async (ev) => {
+      restoreBtn.addEventListener("click", (ev) => {
         ev.stopPropagation();
-        this.restoring = true;
-        this.errorMsg = "";
-        this.render();
-        try {
-          await this.controller.restoreHistoryVersion(this.filePath, item);
-          this.close();
-        } catch (err) {
-          this.errorMsg =
-            err instanceof Error ? err.message : this.controller.t("history.restoreFailed");
-          this.restoring = false;
+        void (async () => {
+          this.restoring = true;
+          this.errorMsg = "";
           this.render();
-        }
+          try {
+            await this.controller.restoreHistoryVersion(this.filePath, item);
+            this.close();
+          } catch (err) {
+            this.errorMsg =
+              err instanceof Error ? err.message : this.controller.t("history.restoreFailed");
+            this.restoring = false;
+            this.render();
+          }
+        })();
       });
 
       row.addEventListener("click", () => {

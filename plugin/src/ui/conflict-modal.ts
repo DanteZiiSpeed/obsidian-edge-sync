@@ -70,17 +70,21 @@ export class ConflictModal extends Modal {
         cls: "mod-cta",
         text: this.controller.t("conflict.deleteCopy"),
       });
-      deleteCopyBtn.addEventListener("click", async () => {
-        await this.controller.resolveConflict(item, "delete_conflict_copy");
-        this.render();
+      deleteCopyBtn.addEventListener("click", () => {
+        void (async () => {
+          await this.controller.resolveConflict(item, "delete_conflict_copy");
+          this.render();
+        })();
       });
 
       const keepBothBtn = actions.createEl("button", {
         text: this.controller.t("conflict.keepBoth"),
       });
-      keepBothBtn.addEventListener("click", async () => {
-        await this.controller.resolveConflict(item, "keep_both");
-        this.render();
+      keepBothBtn.addEventListener("click", () => {
+        void (async () => {
+          await this.controller.resolveConflict(item, "keep_both");
+          this.render();
+        })();
       });
     }
   }

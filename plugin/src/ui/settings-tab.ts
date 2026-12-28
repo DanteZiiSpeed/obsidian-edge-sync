@@ -2,7 +2,10 @@ import { PluginSettingTab, Setting } from "obsidian";
 import type { Plugin } from "obsidian";
 import { SUPPORTED_LOCALES } from "@edge-sync/protocol";
 import { extractDomain, formatBytes, formatShortTime } from "../format";
-import { LANGUAGE_LABELS, type LanguageSetting } from "../i18n";
+import {
+  isLanguageSetting,
+  LANGUAGE_LABELS,
+} from "../i18n";
 import { isPaired, type SyncStatusState } from "../types";
 import type { PluginUIController, VersionUpdateNotice } from "./controller";
 import { DisconnectConfirmModal } from "./disconnect-modal";
@@ -112,16 +115,11 @@ export class EdgeSyncSettingTab extends PluginSettingTab {
     const card = parent.createDiv({ cls: "edge-sync-card" });
 
     if (!isPaired(settings)) {
-      // Spacious vertical unpaired layout (zero squeeze on mobile)
-      const intro = card.createDiv({ cls: "edge-sync-connect-intro" });
-      intro.createEl("h3", {
-        cls: "edge-sync-connect-title",
-        text: this.controller.t("settings.connectTitle"),
-      });
-      intro.createEl("p", {
-        cls: "edge-sync-connect-desc",
-        text: this.controller.t("settings.connectDesc"),
-      });
+      // Spacious vertical unpaired layout (zero squeeze on mobile, native Obsidian Setting heading)
+      new Setting(card)
+        .setName(this.controller.t("settings.connectTitle"))
+        .setDesc(this.controller.t("settings.connectDesc"))
+        .setHeading();
 
       const input = card.createEl("input", {
         cls: "edge-sync-input edge-sync-pair-input",
@@ -129,8 +127,9 @@ export class EdgeSyncSettingTab extends PluginSettingTab {
         placeholder: this.controller.t("settings.pairPlaceholder"),
       });
 
-      const errorEl = card.createEl("p", { cls: "edge-sync-error-inline edge-sync-tabular" });
-      errorEl.style.display = "none";
+      const errorEl = card.createEl("p", {
+        cls: "edge-sync-error-inline edge-sync-tabular edge-sync-hidden",
+      });
 
       const connectBtn = card.createEl("button", {
         cls: "mod-cta edge-sync-full-btn",
@@ -142,10 +141,10 @@ export class EdgeSyncSettingTab extends PluginSettingTab {
         const raw = input.value.trim();
         if (!raw) {
           errorEl.textContent = this.controller.t("settings.emptyPairError");
-          errorEl.style.display = "block";
+          errorEl.removeClass("edge-sync-hidden");
           return;
         }
-        errorEl.style.display = "none";
+        errorEl.addClass("edge-sync-hidden");
         connectBtn.disabled = true;
         connectBtn.textContent = this.controller.t("settings.connecting");
         try {
@@ -154,7 +153,7 @@ export class EdgeSyncSettingTab extends PluginSettingTab {
         } catch (err) {
           errorEl.textContent =
             err instanceof Error ? err.message : this.controller.t("settings.pairFailed");
-          errorEl.style.display = "block";
+          errorEl.removeClass("edge-sync-hidden");
           connectBtn.disabled = false;
           connectBtn.textContent = this.controller.t("settings.connect");
         }
@@ -205,8 +204,7 @@ export class EdgeSyncSettingTab extends PluginSettingTab {
     const statusText = statusStrip.createSpan({ cls: "edge-sync-status-text" });
 
     // Gentle on-demand update bar slot (0 height / hidden unless newer version exists)
-    const updateSlot = card.createDiv({ cls: "edge-sync-update-slot" });
-    updateSlot.style.display = "none";
+    const updateSlot = card.createDiv({ cls: "edge-sync-update-slot edge-sync-hidden" });
 
     // Real tabular-nums storage bar
     const quotaWrap = card.createDiv({ cls: "edge-sync-quota-wrap" });
@@ -225,7 +223,7 @@ export class EdgeSyncSettingTab extends PluginSettingTab {
       fillEl.className =
         "edge-sync-quota-fill" +
         (ratio >= 0.95 ? " is-full" : ratio >= 0.8 ? " is-warn" : "");
-      fillEl.style.width = `${(ratio * 100).toFixed(1)}%`;
+      fillEl.setCssProps({ "--edge-sync-quota-width": `${(ratio * 100).toFixed(1)}%` });
     };
     renderQuota();
 
@@ -288,7 +286,7 @@ export class EdgeSyncSettingTab extends PluginSettingTab {
     void this.controller.checkVersionUpdate().then((notice: VersionUpdateNotice | null) => {
       if (checkSeq !== this.versionCheckSeq || !notice) return;
       updateSlot.empty();
-      updateSlot.style.display = "flex";
+      updateSlot.removeClass("edge-sync-hidden");
       updateSlot.createSpan({
         cls: "edge-sync-tabular",
         text: this.controller.t("settings.updateAvailable", { version: notice.latestVersion }),
@@ -338,9 +336,11 @@ export class EdgeSyncSettingTab extends PluginSettingTab {
       .setName(this.controller.t("settings.syncObsidianName"))
       .setDesc(this.controller.t("settings.syncObsidianDesc"))
       .addToggle((toggle) => {
-        toggle.setValue(settings.syncObsidianConfig).onChange(async (value) => {
-          await this.controller.updateScopeSettings({ syncObsidianConfig: value });
-          refreshMicroBadge();
+        toggle.setValue(settings.syncObsidianConfig).onChange((value) => {
+          void (async () => {
+            await this.controller.updateScopeSettings({ syncObsidianConfig: value });
+            refreshMicroBadge();
+          })();
         });
       });
 
@@ -354,11 +354,13 @@ export class EdgeSyncSettingTab extends PluginSettingTab {
         text.inputEl.min = "1";
         text.inputEl.max = "100";
         text.inputEl.addClass("edge-sync-tabular");
-        text.setValue(String(settings.maxFileSizeMB)).onChange(async (raw) => {
+        text.setValue(String(settings.maxFileSizeMB)).onChange((raw) => {
           const parsed = Number.parseInt(raw, 10);
           if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 100) {
-            await this.controller.updateScopeSettings({ maxFileSizeMB: parsed });
-            refreshMicroBadge();
+            void (async () => {
+              await this.controller.updateScopeSettings({ maxFileSizeMB: parsed });
+              refreshMicroBadge();
+            })();
           }
         });
       });
@@ -371,12 +373,12 @@ export class EdgeSyncSettingTab extends PluginSettingTab {
         area.inputEl.addClass("edge-sync-ignore-textarea");
         area.setPlaceholder("Private/\nDrafts/*.tmp");
         area.setValue(settings.customIgnorePaths.join("\n"));
-        area.onChange(async (raw) => {
+        area.onChange((raw) => {
           const lines = raw
             .split(/\r?\n/)
             .map((line) => line.trim())
             .filter(Boolean);
-          await this.controller.updateScopeSettings({ customIgnorePaths: lines });
+          void this.controller.updateScopeSettings({ customIgnorePaths: lines });
         });
       });
 
@@ -389,9 +391,12 @@ export class EdgeSyncSettingTab extends PluginSettingTab {
         for (const loc of SUPPORTED_LOCALES) {
           dropdown.addOption(loc, LANGUAGE_LABELS[loc]);
         }
-        dropdown.setValue(settings.language || "auto").onChange(async (val) => {
-          await this.controller.updateScopeSettings({ language: val as LanguageSetting });
-          this.display();
+        dropdown.setValue(settings.language || "auto").onChange((val) => {
+          if (!isLanguageSetting(val)) return;
+          void (async () => {
+            await this.controller.updateScopeSettings({ language: val });
+            this.display();
+          })();
         });
       });
   }

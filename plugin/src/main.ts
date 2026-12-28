@@ -106,34 +106,36 @@ export default class EdgeSyncPlugin extends Plugin implements PluginUIController
     this.addSettingTab(this.settingTab);
 
     // 3. One-click pairing handler: obsidian://edge-sync-pair?...
-    this.registerObsidianProtocolHandler(DEEP_LINK_ACTION, async (params) => {
-      try {
-        await this.applyCredentials(
-          await redeemPairingPayload(
-            this.api,
-            params,
-            this.syncSettings.deviceName,
-            this.getLocale()
-          )
-        );
-        this.settingTab?.display();
-      } catch (err) {
-        if (err instanceof PasswordCheckError) {
-          this.emitCustomStatus({
-            phase: "password_error",
-            title: this.t("panel.passwordError.title"),
-            scope: err.message,
-            conflictCount: this.syncState.conflicts.length,
-          });
-        } else {
-          this.emitCustomStatus({
-            phase: "error",
-            title: this.t("error.pairingFailedTitle"),
-            scope: err instanceof Error ? err.message : this.t("error.pairingFailedScope"),
-            conflictCount: this.syncState.conflicts.length,
-          });
+    this.registerObsidianProtocolHandler(DEEP_LINK_ACTION, (params) => {
+      void (async () => {
+        try {
+          await this.applyCredentials(
+            await redeemPairingPayload(
+              this.api,
+              params,
+              this.syncSettings.deviceName,
+              this.getLocale()
+            )
+          );
+          this.settingTab?.display();
+        } catch (err) {
+          if (err instanceof PasswordCheckError) {
+            this.emitCustomStatus({
+              phase: "password_error",
+              title: this.t("panel.passwordError.title"),
+              scope: err.message,
+              conflictCount: this.syncState.conflicts.length,
+            });
+          } else {
+            this.emitCustomStatus({
+              phase: "error",
+              title: this.t("error.pairingFailedTitle"),
+              scope: err instanceof Error ? err.message : this.t("error.pairingFailedScope"),
+              conflictCount: this.syncState.conflicts.length,
+            });
+          }
         }
-      }
+      })();
     });
 
     // 4. Vault file watchers (anti-ping-pong protected inside SyncEngine)

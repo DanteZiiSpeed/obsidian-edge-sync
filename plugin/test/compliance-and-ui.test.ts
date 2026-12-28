@@ -51,7 +51,7 @@ function createFakeSvgDocument(): Document {
 }
 
 describe("Obsidian community plugin compliance & v0.3.0 UI checks", () => {
-  it("contains ZERO innerHTML, outerHTML, insertAdjacentHTML, or Notice calls in plugin/src/", () => {
+  it("passes Obsidian official store rules: ZERO innerHTML, .style assignments, manual settings headings, Notice toasts, or async DOM listeners", () => {
     const entries = Object.entries(RAW_SRC_MODULES);
     expect(entries.length).toBeGreaterThan(10);
 
@@ -61,9 +61,22 @@ describe("Obsidian community plugin compliance & v0.3.0 UI checks", () => {
       expect(content, `${file} must not use insertAdjacentHTML`).not.toMatch(
         /\binsertAdjacentHTML\b/
       );
+      expect(content, `${file} must not assign .style.* directly`).not.toMatch(/\.style\.\w+\s*=/);
+      expect(content, `${file} must not pass async callback directly to addEventListener`).not.toMatch(
+        /addEventListener\([^)]*,\s*async\b/
+      );
+      expect(content, `${file} must not pass async callback directly to onChange`).not.toMatch(
+        /\.onChange\(\s*async\b/
+      );
       expect(content, `${file} must not pop intrusive Notice toasts`).not.toMatch(
         /\bnew\s+Notice\s*\(/
       );
+      if (file.endsWith("settings-tab.ts")) {
+        expect(
+          content,
+          "settings-tab.ts must use Setting.setHeading() instead of manual HTML heading tags"
+        ).not.toMatch(/createEl\(\s*["']h[1-6]["']/);
+      }
     }
   });
 
@@ -148,6 +161,7 @@ describe("Obsidian community plugin compliance & v0.3.0 UI checks", () => {
     const confirmBtn2 = (modal.contentEl as unknown as MockElement).children[0].children[2]
       .children[1];
     await confirmBtn2.click();
+    await Promise.resolve();
     expect(disconnect).toHaveBeenCalledTimes(1);
     expect(onConfirmed).toHaveBeenCalledTimes(1);
     void confirmBtn;

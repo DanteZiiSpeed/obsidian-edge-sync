@@ -686,8 +686,19 @@ export function detectRuntimeLocale(): SupportedLocale {
   return resolveLocale(raw);
 }
 
+export function isSupportedLocale(value: string): value is SupportedLocale {
+  for (const loc of SUPPORTED_LOCALES) {
+    if (loc === value) return true;
+  }
+  return false;
+}
+
+export function isLanguageSetting(value: string): value is LanguageSetting {
+  return value === "auto" || isSupportedLocale(value);
+}
+
 export function resolveActiveLocale(setting: LanguageSetting | undefined): SupportedLocale {
-  if (setting && setting !== "auto" && (SUPPORTED_LOCALES as readonly string[]).includes(setting)) {
+  if (setting && setting !== "auto" && isSupportedLocale(setting)) {
     return setting;
   }
   return detectRuntimeLocale();

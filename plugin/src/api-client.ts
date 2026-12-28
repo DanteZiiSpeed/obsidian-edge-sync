@@ -242,7 +242,7 @@ export class EdgeSyncApiClient {
     if (isApiErrorResponse(payload)) {
       const retryAfter = this.parseRetryAfter(
         resp.headers,
-        (payload.error as { retryAfterSeconds?: unknown }).retryAfterSeconds,
+        payload.error.retryAfterSeconds,
         payload.error.details
       );
       return new ApiError(

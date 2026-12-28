@@ -4,6 +4,10 @@
   font-variant-numeric: tabular-nums;
 }
 
+.edge-sync-hidden {
+  display: none !important;
+}
+
 /* Status bar / mobile top bar single universal icon */
 .edge-sync-status-btn {
   display: inline-flex;
@@ -147,24 +151,27 @@
 }
 
 /* Unpaired card spacious vertical layout */
-.edge-sync-connect-intro {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+.edge-sync-card .setting-item-heading {
+  border-top: none;
+  padding: 0;
+  margin: 0;
 }
 
-.edge-sync-connect-title {
-  margin: 0;
+.edge-sync-card .setting-item-heading .setting-item-info {
+  margin-right: 0;
+}
+
+.edge-sync-card .setting-item-heading .setting-item-name {
   font-size: 16px;
   font-weight: 600;
   color: var(--text-normal);
 }
 
-.edge-sync-connect-desc {
-  margin: 0;
+.edge-sync-card .setting-item-heading .setting-item-description {
   font-size: 13px;
   line-height: 1.5;
   color: var(--text-muted);
+  margin-top: 4px;
 }
 
 .edge-sync-input {
@@ -278,6 +285,7 @@
 
 /* Gentle version update bar (hidden when up to date) */
 .edge-sync-update-slot {
+  display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
@@ -325,6 +333,7 @@
 }
 
 .edge-sync-quota-fill {
+  width: var(--edge-sync-quota-width, 0%);
   height: 100%;
   border-radius: 999px;
   background: var(--interactive-accent);
