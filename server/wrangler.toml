@@ -7,6 +7,9 @@ name = "obsidian-edge-sync"
 main = "src/index.ts"
 compatibility_date = "2025-02-01"
 
+[vars]
+OFFICIAL_PLUGIN_MARKET = "true"
+
 [durable_objects]
 bindings = [
   { name = "AUTH_DO", class_name = "AuthDO" },

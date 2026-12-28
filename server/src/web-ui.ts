@@ -63,10 +63,29 @@ function i18nAttr(key: keyof ServerTranslations, vars?: Record<string, string | 
   return `data-i18n="${key}" data-i18n-vars="${escapeHtml(JSON.stringify(vars))}"`;
 }
 
+const FREE_POOL_BYTES = 5 * 1024 * 1024 * 1024;
+
+const ICON_BRAND = `<svg class="brand-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect width="24" height="24" rx="6" fill="currentColor" opacity="0.09"/><path d="M8.5 11.2A3.8 3.8 0 0 1 14.9 9.1M15.1 7.2v2.1h-2.1M15.5 12.8A3.8 3.8 0 0 1 9.1 14.9M8.9 16.8v-2.1h2.1" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+const ICON_USERS = `<svg class="ui-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>`;
+const ICON_STORAGE = `<svg class="ui-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/><path d="M4 11v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"/></svg>`;
+const ICON_LINK = `<svg class="ui-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>`;
+const ICON_QR = `<svg class="ui-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM20 14v3h-1M14 20h6"/></svg>`;
+const ICON_PLUS = `<svg class="ui-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>`;
+
+const ICON_DOWNLOAD = `<svg class="ui-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`;
+const ICON_ARROW_UP_RIGHT = `<svg class="ui-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17L17 7"/><path d="M7 7h10v10"/></svg>`;
+
+function usageToneClass(pct: number): string {
+  if (pct >= 95) return 'is-full';
+  if (pct >= 80) return 'is-warn';
+  return '';
+}
+
 const BASE_STYLES = `
 :root {
   --bg: #fafafa;
   --surface: #ffffff;
+  --surface-subtle: #f4f4f5;
   --border: #e5e7eb;
   --text: #111827;
   --muted: #6b7280;
@@ -79,14 +98,17 @@ const BASE_STYLES = `
   --ok: #15803d;
   --ok-bg: #f0fdf4;
   --dot: #2563eb;
-  --radius: 10px;
+  --radius: 12px;
+  --radius-btn: 8px;
   --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #0c0d0f;
     --surface: #14161a;
+    --surface-subtle: #1c1f26;
     --border: #262932;
     --text: #f3f4f6;
     --muted: #9ca3af;
@@ -101,29 +123,111 @@ const BASE_STYLES = `
     --dot: #60a5fa;
   }
 }
-* { box-sizing: border-box; }
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+html {
+  background: var(--bg);
+  min-height: 100%;
+  overscroll-behavior: none;
+}
 body {
   margin: 0;
+  min-height: 100dvh;
   background: var(--bg);
   color: var(--text);
   font-family: var(--sans);
   font-size: 14px;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
+  overscroll-behavior: none;
+}
+.ptr-indicator {
+  position: fixed;
+  top: calc(env(safe-area-inset-top) + 10px);
+  left: 50%;
+  z-index: 80;
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.1);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  opacity: 0;
+  transform: translate(-50%, -28px) scale(0.84);
+  transition: transform 200ms var(--ease-out), opacity 180ms ease;
+}
+.ptr-indicator.is-pulling {
+  transition: none;
+}
+.ptr-indicator.is-refreshing {
+  opacity: 1;
+  transform: translate(-50%, 6px) scale(1);
+}
+.ptr-ring {
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  border: 2px solid var(--border);
+  border-top-color: var(--text);
+  transition: border-top-color 140ms ease;
+}
+.ptr-indicator.is-ready .ptr-ring {
+  border-top-color: var(--accent);
+}
+.ptr-indicator.is-refreshing .ptr-ring {
+  animation: edge-spin 680ms linear infinite;
+}
+.btn-spinner {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  display: inline-block;
+  flex-shrink: 0;
+  animation: edge-spin 640ms linear infinite;
+}
+@keyframes edge-spin {
+  to { transform: rotate(360deg); }
 }
 .num, .tabular { font-variant-numeric: tabular-nums; }
 .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.ui-icon { flex-shrink: 0; display: inline-block; vertical-align: middle; }
+.brand-icon { flex-shrink: 0; display: inline-block; color: var(--text); }
+
+main {
+  transform-origin: center var(--modal-origin-y, 45vh);
+  transition: transform 180ms var(--ease-out), opacity 180ms ease;
+}
+body.has-modal main,
+body:has(dialog[open]:not(.is-closing)) main {
+  transform: scale(0.975);
+  opacity: 0.9;
+  transition: transform 220ms var(--ease-out), opacity 220ms ease;
+}
+body.is-sheet-dragging main {
+  transition: none;
+}
+
 .wrap {
-  max-width: 460px;
-  margin: 40px auto;
-  padding: env(safe-area-inset-top) max(16px, env(safe-area-inset-right)) max(32px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  max-width: 440px;
+  margin: 0 auto;
+  padding: calc(env(safe-area-inset-top) + 32px) max(16px, env(safe-area-inset-right)) max(40px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
 }
 .wrap-wide {
   max-width: 960px;
-  margin: 32px auto;
-  padding: env(safe-area-inset-top) max(20px, env(safe-area-inset-right)) max(64px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+  margin: 0 auto;
+  padding: calc(env(safe-area-inset-top) + 28px) max(20px, env(safe-area-inset-right)) max(64px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
 }
 .top-bar {
+  position: relative;
+  z-index: 30;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -154,7 +258,7 @@ body {
 select.lang-select {
   height: 34px;
   padding: 0 26px 0 10px;
-  border-radius: 7px;
+  border-radius: var(--radius-btn);
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--text);
@@ -167,7 +271,6 @@ select.lang-select {
   background-size: 5px 5px, 5px 5px;
   background-repeat: no-repeat;
 }
-select.lang-select:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
 .account-wrap {
   position: relative;
 }
@@ -187,6 +290,10 @@ button.account-capsule {
 .account-capsule .chevron {
   font-size: 11px;
   color: var(--muted);
+  transition: transform 160ms var(--ease-out);
+}
+.account-capsule[aria-expanded="true"] .chevron {
+  transform: rotate(180deg);
 }
 .update-dot {
   width: 7px;
@@ -200,13 +307,20 @@ button.account-capsule {
   position: absolute;
   top: calc(100% + 8px);
   right: 0;
-  width: 248px;
+  width: 256px;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.14);
   padding: 12px;
-  z-index: 40;
+  z-index: 60;
+  transform-origin: top right;
+  animation: edge-pop-in 150ms var(--ease-out);
+}
+.account-menu.is-closing {
+  animation: edge-pop-out 130ms var(--ease-out) forwards;
+}
+.menu-inner {
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -241,6 +355,13 @@ button.account-capsule {
   gap: 4px;
   padding-top: 2px;
 }
+.menu-footnote {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted);
+  opacity: 0.85;
+  text-wrap: pretty;
+}
 .menu-divider {
   border: none;
   border-top: 1px solid var(--border);
@@ -252,8 +373,8 @@ button.menu-danger {
   border: none;
   background: transparent;
   color: var(--danger);
-  padding: 0 6px;
-  height: 32px;
+  padding: 0 8px;
+  height: 34px;
   border-radius: 6px;
 }
 button.menu-danger:hover {
@@ -263,7 +384,7 @@ button.menu-danger:hover {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 22px 24px;
+  padding: 20px 24px;
 }
 .stack { display: flex; flex-direction: column; gap: 16px; }
 .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -277,21 +398,48 @@ button.menu-danger:hover {
   flex-wrap: nowrap;
 }
 .actions button, .actions .btn { white-space: nowrap; }
-h1 { margin: 0; font-size: 19px; font-weight: 600; letter-spacing: -0.01em; }
-h2 { margin: 0; font-size: 15px; font-weight: 600; }
-.sub { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
+h1 { margin: 0; font-size: 18px; font-weight: 600; letter-spacing: -0.015em; }
+h2 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
+.sub { margin: 4px 0 0; color: var(--muted); font-size: 13px; text-wrap: pretty; }
 label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-weight: 500; }
+label.check-row {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  align-self: flex-start;
+  gap: 8px;
+  min-height: 32px;
+  margin-top: -4px;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+}
+label.check-row input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+label.check-row input[type="checkbox"]:focus { outline: none; }
+label.check-row input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 input {
   width: 100%;
-  padding: 9px 11px;
+  padding: 9px 12px;
   border: 1px solid var(--border);
-  border-radius: 7px;
+  border-radius: var(--radius-btn);
   background: var(--bg);
   color: var(--text);
   font-size: 14px;
   font-family: inherit;
+  transition: border-color 140ms ease;
 }
-input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+input:focus { outline: none; border-color: var(--text); }
+input:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
 input[readonly] { opacity: 0.72; }
 button, .btn {
   display: inline-flex;
@@ -300,7 +448,7 @@ button, .btn {
   gap: 6px;
   height: 34px;
   padding: 0 13px;
-  border-radius: 7px;
+  border-radius: var(--radius-btn);
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--text);
@@ -309,20 +457,41 @@ button, .btn {
   text-decoration: none;
   white-space: nowrap;
   cursor: pointer;
+  user-select: none;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 120ms var(--ease-out), opacity 140ms ease;
+}
+button:hover:not(:disabled), .btn:hover { background: var(--surface-subtle); }
+button:active:not(:disabled), .btn:active { transform: scale(0.98); }
+button:focus, .btn:focus, select:focus, summary:focus, a:focus { outline: none; }
+button:focus-visible, .btn:focus-visible, select:focus-visible, summary:focus-visible, a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 button.primary, .btn.primary {
   background: var(--accent);
   color: var(--accent-fg);
   border-color: var(--accent);
 }
+button.primary:hover:not(:disabled), .btn.primary:hover {
+  background: var(--accent);
+  opacity: 0.9;
+}
 button.danger {
   color: var(--danger);
   border-color: var(--border);
+}
+button.danger:hover:not(:disabled) {
+  background: var(--danger-bg);
+  border-color: var(--danger);
 }
 button.danger-solid {
   background: var(--danger);
   color: #ffffff;
   border-color: var(--danger);
+}
+button.danger-solid:hover:not(:disabled) {
+  background: var(--danger);
+  opacity: 0.9;
 }
 button.pill {
   height: 28px;
@@ -336,6 +505,7 @@ button.pill {
 button.pill:hover, button.pill.active {
   border-color: var(--text);
   color: var(--text);
+  background: var(--surface);
 }
 button.link-btn, a.link-btn {
   height: auto;
@@ -348,12 +518,14 @@ button.link-btn, a.link-btn {
   text-underline-offset: 2px;
   cursor: pointer;
 }
+button.link-btn:hover, a.link-btn:hover { background: transparent; color: var(--text); }
 button.link-btn.active { color: var(--text); font-weight: 600; }
 button:disabled { opacity: 0.5; cursor: not-allowed; }
 .msg {
   padding: 10px 12px;
-  border-radius: 7px;
+  border-radius: var(--radius-btn);
   font-size: 13px;
+  text-wrap: pretty;
   display: none;
 }
 .msg.show { display: block; }
@@ -366,12 +538,119 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   padding: 14px;
   background: #ffffff;
   border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.qr-box svg {
+  display: block;
+}
+.skel-qr-box {
+  background: var(--bg);
+}
+.skel-block {
+  position: relative;
+  overflow: hidden;
+  border-radius: 6px;
+  background: linear-gradient(
+    110deg,
+    rgba(128, 128, 128, 0.08) 25%,
+    rgba(128, 128, 128, 0.16) 50%,
+    rgba(128, 128, 128, 0.08) 75%
+  );
+  background-size: 240% 100%;
+  animation: edge-skel-sweep 1.5s linear infinite;
+}
+.skel-qr {
+  width: 200px;
+  height: 200px;
   border-radius: 8px;
+}
+.skel-primary-slot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 34px;
+  padding: 0 13px;
+  border-radius: var(--radius-btn);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  font-size: 13px;
+  font-weight: 500;
+}
+.skel-btn-sm {
+  width: 96px;
+  height: 34px;
+  border-radius: var(--radius-btn);
+}
+.skel-line {
+  height: 18px;
+}
+.fold-skel {
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+  display: flex;
+  align-items: center;
+  min-height: 33px;
+}
+.shimmer-text {
+  display: inline-block;
+  color: var(--muted);
+  background: linear-gradient(
+    90deg,
+    var(--muted) 0%,
+    var(--muted) 35%,
+    var(--text) 50%,
+    var(--muted) 65%,
+    var(--muted) 100%
+  );
+  background-size: 240% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: edge-text-shimmer 1.6s linear infinite;
+}
+button.primary.is-shimmering {
+  opacity: 0.92;
+}
+button.primary.is-shimmering .btn-label {
+  display: inline-block;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.5) 0%,
+    rgba(255, 255, 255, 0.5) 35%,
+    #ffffff 50%,
+    rgba(255, 255, 255, 0.5) 65%,
+    rgba(255, 255, 255, 0.5) 100%
+  );
+  background-size: 240% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: edge-text-shimmer 1.5s linear infinite;
+}
+@media (prefers-color-scheme: dark) {
+  button.primary.is-shimmering .btn-label {
+    background: linear-gradient(
+      90deg,
+      rgba(17, 24, 39, 0.45) 0%,
+      rgba(17, 24, 39, 0.45) 35%,
+      #111827 50%,
+      rgba(17, 24, 39, 0.45) 65%,
+      rgba(17, 24, 39, 0.45) 100%
+    );
+    background-size: 240% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+}
+.is-entering {
+  animation: edge-content-in 120ms var(--ease-out);
 }
 .recovery-box, .code-box {
   padding: 11px 12px;
   border: 1px dashed var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-btn);
   background: var(--bg);
   word-break: break-all;
   font-size: 12.5px;
@@ -379,12 +658,13 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 }
 .ref-strip {
   padding: 10px 12px;
-  border-radius: 7px;
+  border-radius: var(--radius-btn);
   background: var(--bg);
   border: 1px solid var(--border);
   font-size: 12px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
+  text-wrap: pretty;
 }
 .impact-list {
   margin: 0;
@@ -394,6 +674,7 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   gap: 6px;
   font-size: 13px;
   color: var(--text);
+  text-wrap: pretty;
 }
 .stats-grid {
   display: grid;
@@ -404,11 +685,78 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 16px 20px;
+  padding: 14px 18px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.stat-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
   min-width: 0;
 }
 .stat-label { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.stat-val { font-size: 18px; font-weight: 600; margin-top: 4px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stat-val-row { display: flex; align-items: baseline; gap: 4px; min-width: 0; }
+.stat-val { font-size: 18px; font-weight: 600; letter-spacing: -0.015em; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stat-cap { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; flex-shrink: 0; }
+.step-list { display: flex; flex-direction: column; gap: 10px; }
+.step-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  transition: border-color 180ms ease, background-color 180ms ease;
+}
+.step-card.is-ready {
+  border-color: var(--accent);
+  background: var(--surface);
+}
+.step-head { display: flex; align-items: center; gap: 8px; }
+.step-num {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.step-card.is-ready .step-num {
+  background: var(--accent);
+  color: var(--accent-fg);
+  border-color: var(--accent);
+}
+.step-title { font-size: 13.5px; font-weight: 600; color: var(--text); }
+.step-note { margin: 0; font-size: 12px; line-height: 1.5; color: var(--muted); text-wrap: pretty; }
+.step-ready-hint { margin: 0; font-size: 12px; font-weight: 500; color: var(--ok); }
+.stat-bar {
+  width: 100%;
+  height: 4px;
+  background: var(--border);
+  border-radius: 999px;
+  overflow: hidden;
+  margin-top: 2px;
+}
+.stat-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--text);
+  transition: width 320ms var(--ease-out);
+}
+.stat-bar-fill.is-warn, .bar-fill.is-warn { background: var(--warn); }
+.stat-bar-fill.is-full, .bar-fill.is-full { background: var(--danger); }
 .table-wrap { width: 100%; overflow-x: auto; }
 table.data-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 table.data-table th, table.data-table td {
@@ -426,25 +774,38 @@ table.data-table th {
 table.data-table th:first-child, table.data-table td:first-child { padding-left: 0; }
 table.data-table th:last-child, table.data-table td:last-child { padding-right: 0; text-align: right; }
 table.data-table tbody tr:last-child td { border-bottom: none; padding-bottom: 4px; }
+table.data-table tbody tr.empty-row td {
+  text-align: left;
+  padding: 10px 0 2px;
+  color: var(--muted);
+  border-bottom: none;
+  text-wrap: pretty;
+}
 .badge {
   display: inline-block;
   padding: 2px 7px;
   border-radius: 999px;
   font-size: 11px;
+  line-height: 1.4;
   border: 1px solid var(--border);
   white-space: nowrap;
 }
 .badge.ok { color: var(--ok); border-color: var(--ok); }
 .badge.muted { color: var(--muted); }
 .bar {
-  width: 96px;
+  width: 116px;
   height: 5px;
   background: var(--border);
   border-radius: 999px;
   overflow: hidden;
-  margin-top: 4px;
+  margin-top: 5px;
 }
-.bar-fill { height: 100%; background: var(--text); }
+.bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--text);
+  transition: width 320ms var(--ease-out);
+}
 details.fold {
   border-top: 1px solid var(--border);
   padding-top: 12px;
@@ -465,7 +826,7 @@ details.fold > summary::before {
   content: "▸";
   display: inline-block;
   margin-right: 6px;
-  transition: transform 0.15s ease;
+  transition: transform 160ms var(--ease-out);
 }
 details.fold[open] > summary::before { transform: rotate(90deg); }
 .fold-body {
@@ -483,29 +844,99 @@ dialog {
   border-radius: var(--radius);
   background: var(--surface);
   color: var(--text);
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.22);
+  box-shadow: 0 20px 56px rgba(0, 0, 0, 0.24);
+  overscroll-behavior: contain;
+}
+dialog[open] {
+  animation: edge-modal-in 220ms var(--ease-out);
+}
+dialog.is-closing {
+  animation: edge-modal-out 180ms var(--ease-out) forwards;
 }
 dialog::backdrop {
-  background: rgba(0, 0, 0, 0.45);
+  background: rgba(15, 23, 42, 0.42);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  animation: edge-backdrop-in 220ms ease;
+}
+dialog.is-closing::backdrop {
+  animation: edge-backdrop-out 180ms ease forwards;
 }
 .dialog-handle { display: none; }
-.dialog-body { padding: 22px 24px; }
+.dialog-body { padding: 20px 24px; }
 .hidden { display: none !important; }
 
+.anim-in {
+  animation: edge-fade-up 180ms var(--ease-out) backwards;
+}
+.anim-d1 { animation-delay: 28ms; }
+.anim-d2 { animation-delay: 56ms; }
+.anim-d3 { animation-delay: 84ms; }
+
+@keyframes edge-fade-up {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes edge-pop-in {
+  from { opacity: 0; transform: translateY(-4px) scale(0.97); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes edge-pop-out {
+  from { opacity: 1; transform: translateY(0) scale(1); }
+  to { opacity: 0; transform: translateY(-4px) scale(0.97); }
+}
+@keyframes edge-modal-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes edge-modal-out {
+  from { opacity: 1; transform: translateY(0) scale(1); }
+  to { opacity: 0; transform: translateY(8px) scale(0.98); }
+}
+@keyframes edge-sheet-in {
+  from { opacity: 0.92; transform: translateY(100%); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes edge-sheet-out {
+  from { opacity: 1; transform: translateY(var(--sheet-drag-y, 0px)); }
+  to { opacity: 0.92; transform: translateY(100%); }
+}
+@keyframes edge-skel-sweep {
+  0% { background-position: 100% 0; }
+  100% { background-position: -100% 0; }
+}
+@keyframes edge-text-shimmer {
+  0% { background-position: 100% 0; }
+  100% { background-position: -100% 0; }
+}
+@keyframes edge-content-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes edge-backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes edge-backdrop-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
 @media (max-width: 680px) {
-  .wrap { margin: 16px auto; }
+  .wrap {
+    padding: calc(env(safe-area-inset-top) + 16px) max(16px, env(safe-area-inset-right)) max(32px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  }
   .wrap-wide {
-    margin: 14px auto;
-    padding-left: max(16px, env(safe-area-inset-left));
-    padding-right: max(16px, env(safe-area-inset-right));
+    padding: calc(env(safe-area-inset-top) + 14px) max(16px, env(safe-area-inset-right)) max(48px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
   }
   .card { padding: 16px; }
   .stats-grid { grid-template-columns: repeat(3, 1fr); gap: 8px; }
-  .stat-card { padding: 10px 10px; }
+  .stat-card { padding: 12px 10px; gap: 4px; }
+  .stat-head .ui-icon { width: 12px; height: 12px; }
   .stat-label { font-size: 11px; }
   .stat-val { font-size: 15px; }
   select.lang-select { height: 38px; font-size: 14px; }
-  button.account-capsule { height: 38px; }
+  button.account-capsule { height: 36px; }
   input { font-size: 16px; }
   button, .btn { height: 38px; padding: 0 14px; font-size: 13px; }
   button.pill { height: 32px; }
@@ -532,7 +963,11 @@ dialog::backdrop {
   table.responsive-table tbody tr.empty-row {
     display: block;
     border-bottom: none;
-    padding: 8px 0;
+    padding: 8px 0 2px;
+  }
+  table.responsive-table tbody tr.empty-row td {
+    text-align: left;
+    padding: 0;
   }
   table.responsive-table td {
     display: block;
@@ -584,17 +1019,31 @@ dialog::backdrop {
     flex-wrap: wrap;
     justify-content: flex-end;
   }
-  /* Bottom Sheet modal on mobile */
+  /* Bottom Sheet modal on mobile with depth scaling & swipe-down support */
   dialog {
     margin: auto 0 0 0;
     width: 100vw;
     max-width: 100vw;
     max-height: 90dvh;
-    border-radius: 16px 16px 0 0;
+    border-radius: 18px 18px 0 0;
     border-left: none;
     border-right: none;
     border-bottom: none;
     padding-bottom: env(safe-area-inset-bottom);
+    transition: transform 200ms var(--ease-out);
+  }
+  dialog[open] {
+    animation: edge-sheet-in 220ms var(--ease-out);
+  }
+  dialog.is-closing {
+    animation: edge-sheet-out 180ms var(--ease-out) forwards;
+  }
+  dialog.is-dragging {
+    transition: none;
+  }
+  .skel-primary-slot,
+  .skel-btn-sm {
+    height: 38px;
   }
   .dialog-handle {
     display: block;
@@ -602,9 +1051,37 @@ dialog::backdrop {
     height: 4px;
     border-radius: 999px;
     background: var(--border);
-    margin: 10px auto 0;
+    margin: 10px auto 2px;
   }
-  .dialog-body { padding: 14px 16px 20px; }
+  .dialog-body { padding: 12px 16px 20px; }
+  label.check-row { min-height: 40px; font-size: 14px; }
+  label.check-row input[type="checkbox"] { width: 18px; height: 18px; }
+  .menu-inner { gap: 12px; }
+  .menu-row select.lang-select {
+    height: 36px;
+    min-width: 128px;
+    font-size: 14px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
+    transition-duration: 0.01ms !important;
+  }
+  body.has-modal main,
+  body:has(dialog[open]:not(.is-closing)) main {
+    transform: none;
+  }
+  .shimmer-text,
+  button.primary.is-shimmering .btn-label {
+    background: none;
+    -webkit-text-fill-color: currentColor;
+  }
+  .skel-block {
+    background: rgba(128, 128, 128, 0.12);
+  }
 }
 `;
 
@@ -1046,14 +1523,104 @@ function renderLangSelect(locale: ServerLocale, id?: string): string {
 }
 
 function renderPublicTopBar(title: string, locale: ServerLocale): string {
-  return `<div class="top-bar">
+  return `<div class="top-bar anim-in">
     <div class="top-brand">
+      ${ICON_BRAND}
       <h1>${escapeHtml(title)}</h1>
     </div>
     <div class="top-controls">
       ${renderLangSelect(locale)}
     </div>
   </div>`;
+}
+
+function renderPullToRefreshScript(): string {
+  return `
+<script>
+(function() {
+  var ind = document.getElementById('ptr-indicator');
+  if (!ind) return;
+  var ring = ind.querySelector('.ptr-ring');
+  var startY = 0;
+  var startX = 0;
+  var pullY = 0;
+  var active = false;
+  var refreshing = false;
+  var THRESHOLD = 58;
+
+  function resetIndicator() {
+    ind.classList.remove('is-pulling', 'is-ready', 'is-refreshing');
+    ind.style.opacity = '';
+    ind.style.transform = '';
+    if (ring) ring.style.transform = '';
+  }
+
+  function canPull() {
+    if (refreshing) return false;
+    if (typeof window.__EDGE_SYNC_REFRESH__ !== 'function') return false;
+    if (window.scrollY > 0) return false;
+    if (document.body.classList.contains('has-modal')) return false;
+    return true;
+  }
+
+  document.addEventListener('touchstart', function(e) {
+    if (e.touches.length !== 1 || !canPull()) return;
+    var t = e.target;
+    if (t && t.closest && t.closest('dialog, .account-menu, input, textarea, select')) return;
+    startY = e.touches[0].clientY;
+    startX = e.touches[0].clientX;
+    pullY = 0;
+    active = true;
+  }, { passive: true });
+
+  document.addEventListener('touchmove', function(e) {
+    if (!active || e.touches.length !== 1) return;
+    if (window.scrollY > 0) { active = false; resetIndicator(); return; }
+    var dy = e.touches[0].clientY - startY;
+    var dx = Math.abs(e.touches[0].clientX - startX);
+    if (dy <= 6 || (pullY === 0 && dx > dy)) {
+      if (pullY > 0) { pullY = 0; resetIndicator(); }
+      return;
+    }
+    if (e.cancelable) e.preventDefault();
+    pullY = Math.min(84, dy * 0.44);
+    var ratio = Math.min(1, pullY / THRESHOLD);
+    ind.classList.add('is-pulling');
+    ind.classList.toggle('is-ready', pullY >= THRESHOLD);
+    ind.style.opacity = String(Math.min(1, ratio * 1.15));
+    ind.style.transform = 'translate(-50%, ' + (-24 + pullY * 0.54).toFixed(1) + 'px) scale(' + (0.86 + ratio * 0.14).toFixed(3) + ')';
+    if (ring) ring.style.transform = 'rotate(' + Math.round(pullY * 4.5) + 'deg)';
+  }, { passive: false });
+
+  document.addEventListener('touchend', function() {
+    if (!active) return;
+    active = false;
+    ind.classList.remove('is-pulling');
+    if (pullY >= THRESHOLD && typeof window.__EDGE_SYNC_REFRESH__ === 'function') {
+      refreshing = true;
+      ind.style.opacity = '';
+      ind.style.transform = '';
+      if (ring) ring.style.transform = '';
+      ind.classList.add('is-refreshing');
+      var startedAt = Date.now();
+      Promise.resolve()
+        .then(function() { return window.__EDGE_SYNC_REFRESH__(); })
+        .catch(function() {})
+        .finally(function() {
+          var remain = Math.max(0, 280 - (Date.now() - startedAt));
+          setTimeout(function() {
+            refreshing = false;
+            resetIndicator();
+          }, remain);
+        });
+    } else {
+      resetIndicator();
+    }
+    pullY = 0;
+  }, { passive: true });
+})();
+</script>
+`;
 }
 
 function layout(
@@ -1081,9 +1648,11 @@ function layout(
   <style>${BASE_STYLES}</style>
 </head>
 <body>
+  <div id="ptr-indicator" class="ptr-indicator" aria-hidden="true"><span class="ptr-ring"></span></div>
   <main class="${wide ? 'wrap-wide' : 'wrap'}">
     ${body}
   </main>
+  ${renderPullToRefreshScript()}
   ${renderInstantI18nAndSwScript(locale, titleKey)}
 </body>
 </html>`;
@@ -1210,14 +1779,18 @@ export function renderPortalPage(prefillUsername = '', locale: ServerLocale = 'z
       </div>
       <div id="msg" class="msg"></div>
 
-      <form id="login-form" class="stack">
+      <form id="login-form" class="stack" method="post" action="/api/auth/login">
         <label>
           <span ${i18nAttr('usernameLabel')}>${escapeHtml(t.usernameLabel)}</span>
-          <input id="login-username" value="${safePrefill}" autocomplete="username" placeholder="username" required />
+          <input id="login-username" value="${safePrefill}" name="username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="username" required />
         </label>
         <label>
           <span ${i18nAttr('masterPasswordLabel')}>${escapeHtml(t.masterPasswordLabel)}</span>
-          <input id="login-password" type="password" autocomplete="current-password" required />
+          <input id="login-password" name="password" type="password" autocomplete="current-password" required />
+        </label>
+        <label class="check-row">
+          <input id="login-remember" name="rememberMe" type="checkbox" checked />
+          <span ${i18nAttr('rememberMeLabel')}>${escapeHtml(t.rememberMeLabel)}</span>
         </label>
         <button type="submit" id="login-btn" class="primary num" ${i18nAttr('loginBtn')}>${escapeHtml(t.loginBtn)}</button>
       </form>
@@ -1322,11 +1895,12 @@ export function renderPortalPage(prefillUsername = '', locale: ServerLocale = 'z
           return;
         }
 
+        const rememberMe = Boolean(document.getElementById('login-remember')?.checked);
         const derived = await window.EdgeSyncCrypto.deriveMasterKeys(username, password, saltData.salt);
         const loginRes = await fetch('/api/auth/login', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username, authSecret: derived.authSecret, deviceName: 'Web Portal' }),
+          body: JSON.stringify({ username, authSecret: derived.authSecret, deviceName: 'Web Portal', rememberMe }),
         });
         const loginData = await loginRes.json();
         if (!loginRes.ok) {
@@ -1460,16 +2034,59 @@ export function renderPairingLandingPage(params: {
     : PAIRING_TTL_SECONDS;
   const countdownInit = fmtT(t.pairCountdownPrefix, { s: initLeft });
 
-  const body = `
-  <div class="stack">
-    ${renderPublicTopBar(t.appName, locale)}
-    <section class="card stack">
-      <div>
-        <h2 ${i18nAttr('landingHeading')}>${escapeHtml(t.landingHeading)}</h2>
-        <p class="sub" ${i18nAttr('landingSub')}>${escapeHtml(t.landingSub)}</p>
-      </div>
-      <div id="land-msg" class="msg"></div>
+  const officialFlowHtml = `
+      <div id="land-main" class="stack">
+        <div class="step-list">
+          <div class="step-card" id="step-install">
+            <div class="step-head">
+              <span class="step-num">1</span>
+              <span class="step-title" ${i18nAttr('landingStep1Title')}>${escapeHtml(t.landingStep1Title)}</span>
+            </div>
+            <p class="step-note" ${i18nAttr('landingStep1Note')}>${escapeHtml(t.landingStep1Note)}</p>
+            <a id="land-install-btn" class="btn" href="${escapeHtml(officialPluginLink)}">${ICON_DOWNLOAD}<span ${i18nAttr('landingMobileOfficialBtn')}>${escapeHtml(t.landingMobileOfficialBtn)}</span></a>
+          </div>
 
+          <div class="step-card" id="step-pair">
+            <div class="step-head">
+              <span class="step-num">2</span>
+              <span class="step-title" ${i18nAttr('landingStep2Title')}>${escapeHtml(t.landingStep2Title)}</span>
+            </div>
+            <p id="land-returned-hint" class="step-ready-hint hidden" ${i18nAttr('landingStep2Returned')}>${escapeHtml(t.landingStep2Returned)}</p>
+            <a id="land-open-btn" class="btn primary" href="#">${ICON_ARROW_UP_RIGHT}<span ${i18nAttr('landingStep2Btn')}>${escapeHtml(t.landingStep2Btn)}</span></a>
+          </div>
+        </div>
+
+        <div class="row-between">
+          <span id="land-countdown" class="sub num">${escapeHtml(countdownInit)}</span>
+          <button type="button" id="land-copy-link" ${i18nAttr('copyPairLink')}>${escapeHtml(t.copyPairLink)}</button>
+        </div>
+
+        <details class="fold" id="first-time-install">
+          <summary><span ${i18nAttr('landingManualFold')}>${escapeHtml(t.landingManualFold)}</span></summary>
+          <div class="fold-body">
+            <div id="land-raw" class="code-box mono"></div>
+            <div class="row-end">
+              <button type="button" id="land-copy-raw" ${i18nAttr('copyRawCodeBtn')}>${escapeHtml(t.copyRawCodeBtn)}</button>
+            </div>
+            <div id="guide-unix" class="stack hidden" style="gap:8px;padding-top:6px;border-top:1px solid var(--border)">
+              <span class="step-note" ${i18nAttr('landingCliFold')}>${escapeHtml(t.landingCliFold)}</span>
+              <div class="code-box mono">${escapeHtml(macLinuxCmd)}</div>
+              <div class="row-end">
+                <button type="button" data-copy-text="${escapeHtml(macLinuxCmd)}" ${i18nAttr('landingCopyCmd')}>${escapeHtml(t.landingCopyCmd)}</button>
+              </div>
+            </div>
+            <div id="guide-win" class="stack hidden" style="gap:8px;padding-top:6px;border-top:1px solid var(--border)">
+              <span class="step-note" ${i18nAttr('landingCliFold')}>${escapeHtml(t.landingCliFold)}</span>
+              <div class="code-box mono">${escapeHtml(windowsCmd)}</div>
+              <div class="row-end">
+                <button type="button" data-copy-text="${escapeHtml(windowsCmd)}" ${i18nAttr('landingCopyCmd')}>${escapeHtml(t.landingCopyCmd)}</button>
+              </div>
+            </div>
+          </div>
+        </details>
+      </div>`;
+
+  const legacyBratFlowHtml = `
       <div id="land-main" class="stack">
         <a id="land-open-btn" class="btn primary" href="#" ${i18nAttr('openObsidianPair')}>${escapeHtml(t.openObsidianPair)}</a>
         <div class="row-between">
@@ -1509,17 +2126,12 @@ export function renderPairingLandingPage(params: {
             </div>
 
             <div id="guide-mobile" class="stack hidden" style="gap:10px">
-              ${
-                params.officialMarket
-                  ? `<p class="sub" style="margin:0" ${i18nAttr('landingMobileOfficialStep1')}>${escapeHtml(t.landingMobileOfficialStep1)}</p>
-                     <a class="btn" href="${escapeHtml(officialPluginLink)}" ${i18nAttr('landingMobileOfficialBtn')}>${escapeHtml(t.landingMobileOfficialBtn)}</a>`
-                  : `<p class="sub" style="margin:0" ${i18nAttr('landingMobileBratStep1')}>${escapeHtml(t.landingMobileBratStep1)}</p>
-                     <div class="code-box mono">${escapeHtml(GITHUB_REPO)}</div>
-                     <div class="row-between">
-                       <a class="btn" href="${escapeHtml(bratPluginLink)}" ${i18nAttr('landingMobileBratOpenBtn')}>${escapeHtml(t.landingMobileBratOpenBtn)}</a>
-                       <button type="button" data-copy-text="${escapeHtml(GITHUB_REPO)}" ${i18nAttr('landingMobileBratCopyRepo')}>${escapeHtml(t.landingMobileBratCopyRepo)}</button>
-                     </div>`
-              }
+              <p class="sub" style="margin:0" ${i18nAttr('landingMobileBratStep1')}>${escapeHtml(t.landingMobileBratStep1)}</p>
+              <div class="code-box mono">${escapeHtml(GITHUB_REPO)}</div>
+              <div class="row-between">
+                <a class="btn" href="${escapeHtml(bratPluginLink)}" ${i18nAttr('landingMobileBratOpenBtn')}>${escapeHtml(t.landingMobileBratOpenBtn)}</a>
+                <button type="button" data-copy-text="${escapeHtml(GITHUB_REPO)}" ${i18nAttr('landingMobileBratCopyRepo')}>${escapeHtml(t.landingMobileBratCopyRepo)}</button>
+              </div>
               <p class="sub" style="margin:0" ${i18nAttr('landingStep2Return')}>${escapeHtml(t.landingStep2Return)}</p>
             </div>
 
@@ -1531,7 +2143,18 @@ export function renderPairingLandingPage(params: {
             </div>
           </div>
         </details>
+      </div>`;
+
+  const body = `
+  <div class="stack">
+    ${renderPublicTopBar(t.appName, locale)}
+    <section class="card stack anim-in anim-d1">
+      <div>
+        <h2 ${i18nAttr('landingHeading')}>${escapeHtml(t.landingHeading)}</h2>
+        <p class="sub" ${i18nAttr('landingSub')}>${escapeHtml(t.landingSub)}</p>
       </div>
+      <div id="land-msg" class="msg"></div>
+      ${params.officialMarket ? officialFlowHtml : legacyBratFlowHtml}
     </section>
   </div>
   ${CLIENT_CRYPTO_AND_QR_SCRIPT}
@@ -1539,6 +2162,7 @@ export function renderPairingLandingPage(params: {
   (function() {
     const CODE = ${JSON.stringify(params.code)};
     const EXPIRES_AT = ${Number(params.expiresAt ?? Date.now() + PAIRING_TTL_SECONDS * 1000)};
+    const OFFICIAL_MARKET = ${params.officialMarket ? 'true' : 'false'};
     const t = (k, v) => window.__EDGE_SYNC_T__(k, v);
 
     const msgEl = document.getElementById('land-msg');
@@ -1546,6 +2170,9 @@ export function renderPairingLandingPage(params: {
     const rawEl = document.getElementById('land-raw');
     const cdEl = document.getElementById('land-countdown');
     const installDetails = document.getElementById('first-time-install');
+    const installBtn = document.getElementById('land-install-btn');
+    const stepPairCard = document.getElementById('step-pair');
+    const returnedHint = document.getElementById('land-returned-hint');
 
     const hashStr = window.location.hash.startsWith('#') ? window.location.hash.slice(1) : window.location.hash;
     const hashParams = new URLSearchParams(hashStr);
@@ -1578,6 +2205,17 @@ export function renderPairingLandingPage(params: {
         b.textContent = t('copied');
       });
     });
+
+    let clickedInstall = false;
+    if (installBtn) {
+      installBtn.addEventListener('click', () => { clickedInstall = true; });
+      document.addEventListener('visibilitychange', () => {
+        if (clickedInstall && document.visibilityState === 'visible') {
+          if (stepPairCard) stepPairCard.classList.add('is-ready');
+          if (returnedHint) returnedHint.classList.remove('hidden');
+        }
+      });
+    }
 
     if (!vaultKey) {
       msgEl.textContent = t('landingMissingKey');
@@ -1626,11 +2264,13 @@ export function renderPairingLandingPage(params: {
     try {
       window.location.href = deepLink;
     } catch (_) {}
-    setTimeout(() => {
-      if (document.visibilityState === 'visible') {
-        installDetails.open = true;
-      }
-    }, 2000);
+    if (!OFFICIAL_MARKET && installDetails) {
+      setTimeout(() => {
+        if (document.visibilityState === 'visible') {
+          installDetails.open = true;
+        }
+      }, 2000);
+    }
   })();
   </script>`;
   return layout(t.landingTitle, 'landingTitle', body, locale, false);
@@ -1681,18 +2321,18 @@ export function renderInvitePage(params: {
         <p class="sub num" ${i18nAttr('inviteSubQuota', subVars)}>${escapeHtml(subText)}</p>
       </div>
       <div id="msg" class="msg"></div>
-      <form id="reg-form" class="stack">
+      <form id="reg-form" class="stack" method="post" action="/api/auth/register">
         <label>
           <span ${i18nAttr('usernameLabel')}>${escapeHtml(t.usernameLabel)}</span>
-          <input id="username" value="${escapeHtml(params.targetUsername ?? '')}" ${isReset ? 'readonly' : ''} required minlength="2" maxlength="32" placeholder="lowercase-name" />
+          <input id="username" name="username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" value="${escapeHtml(params.targetUsername ?? '')}" ${isReset ? 'readonly' : ''} required minlength="2" maxlength="32" placeholder="lowercase-name" />
         </label>
         <label>
           <span ${i18nAttr('invitePasswordLabel')}>${escapeHtml(t.invitePasswordLabel)}</span>
-          <input id="password" type="password" autocomplete="new-password" required minlength="8" />
+          <input id="password" name="password" type="password" autocomplete="new-password" required minlength="8" />
         </label>
         <label>
           <span ${i18nAttr('confirmPasswordLabel')}>${escapeHtml(t.confirmPasswordLabel)}</span>
-          <input id="confirm" type="password" autocomplete="new-password" required minlength="8" />
+          <input id="confirm" name="confirm-password" type="password" autocomplete="new-password" required minlength="8" />
         </label>
         <button type="submit" id="reg-btn" class="primary" ${i18nAttr(btnKey)}>${escapeHtml(t[btnKey])}</button>
       </form>
@@ -1702,6 +2342,10 @@ export function renderInvitePage(params: {
       <div>
         <h2 ${i18nAttr('inviteReadyHeading')}>${escapeHtml(t.inviteReadyHeading)}</h2>
         <p class="sub" ${i18nAttr('inviteReadySub')}>${escapeHtml(t.inviteReadySub)}</p>
+      </div>
+      <div class="step-card">
+        <p class="step-note" ${i18nAttr('inviteInstallHint')}>${escapeHtml(t.inviteInstallHint)}</p>
+        <a class="btn" href="${escapeHtml(`obsidian://show-plugin?id=${PLUGIN_ID}`)}">${ICON_DOWNLOAD}<span ${i18nAttr('inviteInstallBtn')}>${escapeHtml(t.inviteInstallBtn)}</span></a>
       </div>
       <a id="deeplink" class="btn primary" href="#" ${i18nAttr('openObsidianPair')}>${escapeHtml(t.openObsidianPair)}</a>
       <div id="qr-box" class="qr-box"></div>
@@ -1887,7 +2531,8 @@ export function renderAdminPage(params: {
           .map((u) => {
             const isSelf = u.username === params.adminUsername;
             const pct = u.quotaBytes > 0 ? Math.min(100, Math.round((u.usedBytes / u.quotaBytes) * 100)) : 0;
-            const lastActive = new Date(u.lastActiveAt).toISOString().slice(0, 16).replace('T', ' ');
+            const toneClass = usageToneClass(pct);
+            const lastActiveFallback = new Date(u.lastActiveAt).toISOString().slice(0, 16).replace('T', ' ');
             const selfEntryUrl = `${params.origin}/?u=${encodeURIComponent(u.username)}`;
             const quotaMb = Math.max(1, Math.round(u.quotaBytes / 1048576));
             const maxFileMb = Math.max(1, Math.round(u.maxFileBytes / 1048576));
@@ -1896,7 +2541,7 @@ export function renderAdminPage(params: {
 
             const actionButtons = isSelf
               ? `<button type="button" data-action="quota" data-id="${escapeHtml(u.userId)}" data-name="${escapeHtml(u.username)}" data-used="${u.usedBytes}" data-quota="${quotaMb}" data-maxfile="${maxFileMb}" ${i18nAttr('btnConfig')}>${escapeHtml(t.btnConfig)}</button>
-                 <button type="button" class="primary" data-action="pair-self" ${i18nAttr('btnPairSelf')}>${escapeHtml(t.btnPairSelf)}</button>`
+                 <button type="button" class="primary" data-action="pair-self">${ICON_QR}<span ${i18nAttr('btnPairSelf')}>${escapeHtml(t.btnPairSelf)}</span></button>`
               : `<button type="button" class="danger" data-action="reset" data-id="${escapeHtml(u.userId)}" data-name="${escapeHtml(u.username)}" ${i18nAttr('btnResetSlot')}>${escapeHtml(t.btnResetSlot)}</button>
                  <button type="button" data-action="quota" data-id="${escapeHtml(u.userId)}" data-name="${escapeHtml(u.username)}" data-used="${u.usedBytes}" data-quota="${quotaMb}" data-maxfile="${maxFileMb}" ${i18nAttr('btnConfig')}>${escapeHtml(t.btnConfig)}</button>
                  <button type="button" data-copy-entry="${escapeHtml(selfEntryUrl)}" ${i18nAttr('btnSelfEntry')}>${escapeHtml(t.btnSelfEntry)}</button>`;
@@ -1910,11 +2555,11 @@ export function renderAdminPage(params: {
               <td class="cell-meta num" data-label="${escapeHtml(t.colUsageQuota)}" data-i18n-label="colUsageQuota">
                 <div class="usage-cell">
                   <div>${escapeHtml(formatBytes(u.usedBytes))} / ${escapeHtml(formatBytes(u.quotaBytes))}</div>
-                  <div class="bar"><div class="bar-fill" style="width:${pct}%"></div></div>
+                  <div class="bar"><div class="bar-fill${toneClass ? ' ' + toneClass : ''}" style="width:${pct}%"></div></div>
                 </div>
               </td>
               <td class="cell-meta num" data-label="${escapeHtml(t.colMaxFile)}" data-i18n-label="colMaxFile">${escapeHtml(formatBytes(u.maxFileBytes))}</td>
-              <td class="cell-meta num" data-label="${escapeHtml(t.colLastActive)}" data-i18n-label="colLastActive">${escapeHtml(lastActive)}</td>
+              <td class="cell-meta num" data-label="${escapeHtml(t.colLastActive)}" data-i18n-label="colLastActive"><span data-ts="${u.lastActiveAt}">${escapeHtml(lastActiveFallback)}</span></td>
               <td class="cell-status"><span class="badge ${u.status === 'active' ? 'ok' : 'muted'}" ${i18nAttr(statusKey)}>${escapeHtml(t[statusKey])}</span></td>
               <td class="cell-actions"><div class="actions">${actionButtons}</div></td>
             </tr>`;
@@ -1985,23 +2630,25 @@ export function renderAdminPage(params: {
         </details>`;
 
   const countdownInit = fmtT(t.pairCountdownPrefix, { s: PAIRING_TTL_SECONDS });
+  const totalPct = Math.min(100, Math.round((params.totalUsedBytes / FREE_POOL_BYTES) * 100));
+  const totalTone = usageToneClass(totalPct);
 
   const body = `
-  <div class="stack" style="gap:18px">
-    <header class="stack" style="gap:6px">
-      <div class="top-bar">
-        <div class="top-brand">
-          <h1>${escapeHtml(t.appName)}</h1>
-          <span class="badge" ${i18nAttr('adminBadge')}>${escapeHtml(t.adminBadge)}</span>
-        </div>
-        <div class="top-controls">
-          <div class="account-wrap">
-            <button type="button" id="account-menu-btn" class="account-capsule" aria-haspopup="menu" aria-expanded="false">
-              <span>${escapeHtml(params.adminUsername)}</span>
-              <span id="update-dot" class="update-dot hidden" aria-hidden="true"></span>
-              <span class="chevron" aria-hidden="true">▾</span>
-            </button>
-            <div id="account-menu" class="account-menu hidden" role="menu">
+  <div class="stack" style="gap:16px">
+    <header class="top-bar anim-in">
+      <div class="top-brand">
+        ${ICON_BRAND}
+        <h1>${escapeHtml(t.appName)}</h1>
+      </div>
+      <div class="top-controls">
+        <div class="account-wrap">
+          <button type="button" id="account-menu-btn" class="account-capsule" aria-haspopup="menu" aria-expanded="false">
+            <span>${escapeHtml(params.adminUsername)}</span>
+            <span id="update-dot" class="update-dot hidden" aria-hidden="true"></span>
+            <span class="chevron" aria-hidden="true">▾</span>
+          </button>
+          <div id="account-menu" class="account-menu hidden" role="menu">
+            <div id="account-menu-inner" class="menu-inner">
               <div class="menu-identity">
                 <strong>${escapeHtml(params.adminUsername)}</strong>
                 <span class="badge" ${i18nAttr('adminBadge')}>${escapeHtml(t.adminBadge)}</span>
@@ -2024,32 +2671,45 @@ export function renderAdminPage(params: {
                 </div>
               </div>
               <hr class="menu-divider" />
+              <div class="menu-footnote" ${i18nAttr('zeroKnowledgeFootnote')}>${escapeHtml(t.zeroKnowledgeFootnote)}</div>
               <button type="button" id="logout-btn" class="menu-danger" ${i18nAttr('logout')}>${escapeHtml(t.logout)}</button>
             </div>
           </div>
         </div>
       </div>
-      <p class="sub" style="margin:0" ${i18nAttr('adminSub', { user: params.adminUsername })}>${escapeHtml(fmtT(t.adminSub, { user: params.adminUsername }))}</p>
     </header>
 
     <div id="msg" class="msg"></div>
 
-    <section class="stats-grid">
+    <section id="admin-stats" data-total-used="${Number(params.totalUsedBytes)}" class="stats-grid anim-in anim-d1">
       <div class="stat-card">
-        <div class="stat-label" ${i18nAttr('statUsers')}>${escapeHtml(t.statUsers)}</div>
+        <div class="stat-head">
+          ${ICON_USERS}
+          <span class="stat-label" ${i18nAttr('statUsers')}>${escapeHtml(t.statUsers)}</span>
+        </div>
         <div class="stat-val">${sortedUsers.length}</div>
       </div>
       <div class="stat-card">
-        <div class="stat-label" ${i18nAttr('statTotalUsed')}>${escapeHtml(t.statTotalUsed)}</div>
-        <div class="stat-val">${escapeHtml(formatBytes(params.totalUsedBytes))}</div>
+        <div class="stat-head">
+          ${ICON_STORAGE}
+          <span class="stat-label" ${i18nAttr('statTotalUsed')}>${escapeHtml(t.statTotalUsed)}</span>
+        </div>
+        <div class="stat-val-row">
+          <span class="stat-val">${escapeHtml(formatBytes(params.totalUsedBytes))}</span>
+          <span class="stat-cap">/ 5G</span>
+        </div>
+        <div class="stat-bar" aria-hidden="true"><div class="stat-bar-fill${totalTone ? ' ' + totalTone : ''}" style="width:${Math.max(params.totalUsedBytes > 0 ? 2 : 0, totalPct)}%"></div></div>
       </div>
       <div class="stat-card">
-        <div class="stat-label" ${i18nAttr('statActiveInvites')}>${escapeHtml(t.statActiveInvites)}</div>
+        <div class="stat-head">
+          ${ICON_LINK}
+          <span class="stat-label" ${i18nAttr('statActiveInvites')}>${escapeHtml(t.statActiveInvites)}</span>
+        </div>
         <div class="stat-val">${activeInvitesList.length}</div>
       </div>
     </section>
 
-    <section class="card stack">
+    <section class="card stack anim-in anim-d2">
       <h2 ${i18nAttr('usersSectionTitle')}>${escapeHtml(t.usersSectionTitle)}</h2>
       <div class="table-wrap">
         <table class="data-table responsive-table" id="users-table">
@@ -2059,10 +2719,10 @@ export function renderAdminPage(params: {
       </div>
     </section>
 
-    <section class="card stack">
+    <section class="card stack anim-in anim-d3">
       <div class="row-between">
         <h2 ${i18nAttr('invitesSectionTitle')}>${escapeHtml(t.invitesSectionTitle)}</h2>
-        <button type="button" id="open-invite-dialog" class="primary" ${i18nAttr('btnNewInvite')}>${escapeHtml(t.btnNewInvite)}</button>
+        <button type="button" id="open-invite-dialog" class="primary">${ICON_PLUS}<span ${i18nAttr('btnNewInvite')}>${escapeHtml(t.btnNewInvite)}</span></button>
       </div>
       <div class="table-wrap">
         <table class="data-table responsive-table" id="invites-table">
@@ -2070,9 +2730,15 @@ export function renderAdminPage(params: {
           <tbody>${activeInviteRows}</tbody>
         </table>
       </div>
-      ${inactiveInviteSection}
+      <div id="inactive-invites-wrap">${inactiveInviteSection}</div>
     </section>
   </div>
+
+  <!-- Mobile Top-Layer Native Account Bottom Sheet -->
+  <dialog id="account-dialog" aria-label="Account">
+    <div class="dialog-handle" aria-hidden="true"></div>
+    <div id="account-dialog-slot" class="dialog-body"></div>
+  </dialog>
 
   <!-- Dialog 1: Admin Self Device Pairing -->
   <dialog id="pair-dialog" aria-labelledby="pair-dialog-title">
@@ -2083,16 +2749,33 @@ export function renderAdminPage(params: {
         <button type="button" data-close-dialog="pair-dialog" ${i18nAttr('close')}>${escapeHtml(t.close)}</button>
       </div>
       <div id="pd-msg" class="msg"></div>
-      <div id="pd-loading" class="sub hidden" ${i18nAttr('pdLoading')}>${escapeHtml(t.pdLoading)}</div>
-      <form id="pd-form" class="stack">
+      <div id="pd-skeleton" class="stack hidden" aria-busy="true" aria-live="polite">
+        <div class="skel-primary-slot">
+          <span class="shimmer-text" ${i18nAttr('pdLoading')}>${escapeHtml(t.pdLoading)}</span>
+        </div>
+        <div class="qr-box skel-qr-box">
+          <div class="skel-block skel-qr" aria-hidden="true"></div>
+        </div>
+        <div class="row-between">
+          <div class="skel-block skel-line" style="width:118px" aria-hidden="true"></div>
+          <div class="skel-block skel-btn-sm" aria-hidden="true"></div>
+        </div>
+        <div class="fold-skel" aria-hidden="true">
+          <div class="skel-block skel-line" style="width:136px"></div>
+        </div>
+        <div class="row-end">
+          <button type="button" data-close-dialog="pair-dialog" ${i18nAttr('cancel')}>${escapeHtml(t.cancel)}</button>
+        </div>
+      </div>
+      <form id="pd-form" class="stack" method="post" action="/api/auth/login">
         <p class="sub" style="margin:0" ${i18nAttr('pdSub')}>${escapeHtml(t.pdSub)}</p>
         <label>
           <span ${i18nAttr('pdAccountLabel')}>${escapeHtml(t.pdAccountLabel)}</span>
-          <input id="pd-username" value="${escapeHtml(params.adminUsername)}" readonly />
+          <input id="pd-username" name="username" autocomplete="username" value="${escapeHtml(params.adminUsername)}" readonly />
         </label>
         <label>
           <span ${i18nAttr('masterPasswordLabel')}>${escapeHtml(t.masterPasswordLabel)}</span>
-          <input id="pd-password" type="password" autocomplete="current-password" required />
+          <input id="pd-password" name="password" type="password" autocomplete="current-password" required />
         </label>
         <div class="row-end">
           <button type="button" data-close-dialog="pair-dialog" ${i18nAttr('cancel')}>${escapeHtml(t.cancel)}</button>
@@ -2264,7 +2947,7 @@ export function renderAdminPage(params: {
   (function() {
     const ADMIN_USERNAME = ${JSON.stringify(params.adminUsername)};
     const ADMIN_VK_KEY = ${JSON.stringify(ADMIN_VK_STORAGE_KEY)};
-    const TOTAL_USED_BYTES = ${Number(params.totalUsedBytes)};
+    let totalUsedBytes = ${Number(params.totalUsedBytes)};
     const t = (k, v) => window.__EDGE_SYNC_T__(k, v);
 
     const msg = document.getElementById('msg');
@@ -2303,25 +2986,148 @@ export function renderAdminPage(params: {
       } catch (_) {}
     }
 
-    // Account Capsule Menu (outside click & Esc to close)
+    // Unified Native Top-Layer Dialog & Desktop Account Dropdown Controller
+    const REDUCED_MOTION = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const isMobileViewport = () => window.innerWidth <= 680;
+    const mainEl = document.querySelector('main');
     const menuBtn = document.getElementById('account-menu-btn');
     const menuEl = document.getElementById('account-menu');
-    function setMenuOpen(open) {
-      menuEl.classList.toggle('hidden', !open);
-      menuBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    const menuInner = document.getElementById('account-menu-inner');
+    const accountDialog = document.getElementById('account-dialog');
+    const accountDialogSlot = document.getElementById('account-dialog-slot');
+    let menuOpen = false;
+    let menuCloseTimer = null;
+
+    function updateModalOrigin() {
+      if (!mainEl) return;
+      const rect = mainEl.getBoundingClientRect();
+      const originY = Math.max(120, Math.round(window.innerHeight * 0.45 - rect.top));
+      mainEl.style.setProperty('--modal-origin-y', originY + 'px');
     }
+
+    function clearDragDepthStyles() {
+      document.body.classList.remove('is-sheet-dragging');
+      if (mainEl) {
+        mainEl.style.transform = '';
+        mainEl.style.opacity = '';
+      }
+    }
+
+    function syncModalDepth() {
+      const anyDialogOpen = Array.from(document.querySelectorAll('dialog')).some(
+        (d) => d.open && !d.classList.contains('is-closing')
+      );
+      document.body.classList.toggle('has-modal', anyDialogOpen);
+    }
+
+    function openDialog(dlg) {
+      if (!dlg) return;
+      if (dlg._closeCleanup) {
+        dlg._closeCleanup();
+        dlg._closeCleanup = null;
+      }
+      if (dlg._closeTimer) {
+        clearTimeout(dlg._closeTimer);
+        dlg._closeTimer = null;
+      }
+      clearDragDepthStyles();
+      updateModalOrigin();
+      dlg.classList.remove('is-closing', 'is-dragging');
+      dlg.style.transform = '';
+      dlg.style.removeProperty('--sheet-drag-y');
+      if (!dlg.open) dlg.showModal();
+      syncModalDepth();
+    }
+
+    function closeDialog(dlg) {
+      if (!dlg || !dlg.open || dlg.classList.contains('is-closing')) return;
+      clearDragDepthStyles();
+      dlg.classList.add('is-closing');
+      syncModalDepth();
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        if (dlg._closeCleanup) {
+          dlg._closeCleanup();
+          dlg._closeCleanup = null;
+        }
+        if (dlg._closeTimer) {
+          clearTimeout(dlg._closeTimer);
+          dlg._closeTimer = null;
+        }
+        dlg.classList.remove('is-closing', 'is-dragging');
+        dlg.style.transform = '';
+        dlg.style.removeProperty('--sheet-drag-y');
+        if (dlg.open) dlg.close();
+        syncModalDepth();
+      };
+      if (REDUCED_MOTION) {
+        finish();
+      } else {
+        const onAnimEnd = (e) => {
+          if (e.target === dlg) finish();
+        };
+        dlg.addEventListener('animationend', onAnimEnd);
+        dlg._closeCleanup = () => dlg.removeEventListener('animationend', onAnimEnd);
+        dlg._closeTimer = setTimeout(finish, 220);
+      }
+    }
+
+    function setDesktopMenuOpen(open) {
+      if (menuCloseTimer) {
+        clearTimeout(menuCloseTimer);
+        menuCloseTimer = null;
+      }
+      if (open) {
+        if (menuInner.parentNode !== menuEl) menuEl.appendChild(menuInner);
+        menuOpen = true;
+        menuEl.classList.remove('hidden', 'is-closing');
+        menuBtn.setAttribute('aria-expanded', 'true');
+        return;
+      }
+      if (!menuOpen && menuEl.classList.contains('hidden')) return;
+      menuOpen = false;
+      menuBtn.setAttribute('aria-expanded', 'false');
+      menuEl.classList.add('is-closing');
+      const finishMenuClose = () => {
+        menuCloseTimer = null;
+        menuEl.classList.add('hidden');
+        menuEl.classList.remove('is-closing');
+      };
+      if (REDUCED_MOTION) finishMenuClose();
+      else menuCloseTimer = setTimeout(finishMenuClose, 140);
+    }
+
+    accountDialog.addEventListener('close', () => {
+      if (menuInner.parentNode !== menuEl) menuEl.appendChild(menuInner);
+      menuBtn.setAttribute('aria-expanded', 'false');
+    });
+
     menuBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      setMenuOpen(menuEl.classList.contains('hidden'));
+      if (isMobileViewport()) {
+        if (accountDialog.open) {
+          closeDialog(accountDialog);
+        } else {
+          menuEl.classList.add('hidden');
+          menuOpen = false;
+          accountDialogSlot.appendChild(menuInner);
+          menuBtn.setAttribute('aria-expanded', 'true');
+          openDialog(accountDialog);
+        }
+        return;
+      }
+      setDesktopMenuOpen(!menuOpen);
     });
     document.addEventListener('click', (e) => {
-      if (!menuEl.classList.contains('hidden') && !menuEl.contains(e.target) && e.target !== menuBtn) {
-        setMenuOpen(false);
+      if (menuOpen && !menuEl.contains(e.target) && e.target !== menuBtn) {
+        setDesktopMenuOpen(false);
       }
     });
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && !menuEl.classList.contains('hidden')) {
-        setMenuOpen(false);
+      if (e.key === 'Escape' && menuOpen) {
+        setDesktopMenuOpen(false);
       }
     });
 
@@ -2372,15 +3178,140 @@ export function renderAdminPage(params: {
     checkUpdateBtn.addEventListener('click', () => fetchVersionStatus(true));
     fetchVersionStatus(false);
 
+    // Format timestamps in device local timezone (tabular MM-DD HH:mm, or YYYY-MM-DD HH:mm across years)
+    function formatLocalTimestamps() {
+      const nowYear = new Date().getFullYear();
+      const pad2 = (n) => String(n).padStart(2, '0');
+      document.querySelectorAll('[data-ts]').forEach((el) => {
+        const ms = Number(el.getAttribute('data-ts'));
+        if (!Number.isFinite(ms) || ms <= 0) return;
+        const d = new Date(ms);
+        const y = d.getFullYear();
+        const mmdd = pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+        const hhmm = pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+        el.textContent = (y === nowYear ? '' : y + '-') + mmdd + ' ' + hhmm;
+        el.setAttribute('title', y + '-' + mmdd + ' ' + hhmm + ':' + pad2(d.getSeconds()));
+      });
+    }
+    formatLocalTimestamps();
+
+    // Zero-reload PWA silent refresh (eliminates browser top progress bar / double-bar artifacts)
+    async function refreshAdminData() {
+      const res = await fetch('/admin', {
+        method: 'GET',
+        cache: 'no-store',
+        credentials: 'same-origin',
+        headers: { 'X-Edge-Sync-Partial': '1' },
+      });
+      if (res.redirected) {
+        try {
+          if (new URL(res.url).pathname === '/') {
+            window.location.href = '/';
+            return;
+          }
+        } catch (_) {}
+      }
+      if (!res.ok) return;
+      const html = await res.text();
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      const nextStats = doc.getElementById('admin-stats');
+      const curStats = document.getElementById('admin-stats');
+      if (nextStats && curStats) {
+        curStats.innerHTML = nextStats.innerHTML;
+        const parsedTotal = Number(nextStats.getAttribute('data-total-used'));
+        if (Number.isFinite(parsedTotal)) totalUsedBytes = parsedTotal;
+      }
+      const nextUsersBody = doc.querySelector('#users-table tbody');
+      const curUsersBody = document.querySelector('#users-table tbody');
+      if (nextUsersBody && curUsersBody) curUsersBody.innerHTML = nextUsersBody.innerHTML;
+
+      const nextInvBody = doc.querySelector('#invites-table tbody');
+      const curInvBody = document.querySelector('#invites-table tbody');
+      if (nextInvBody && curInvBody) curInvBody.innerHTML = nextInvBody.innerHTML;
+
+      const nextInactive = doc.getElementById('inactive-invites-wrap');
+      const curInactive = document.getElementById('inactive-invites-wrap');
+      if (nextInactive && curInactive) curInactive.innerHTML = nextInactive.innerHTML;
+
+      if (window.__EDGE_SYNC_LOCALE__ && typeof window.__EDGE_SYNC_SET_LOCALE__ === 'function') {
+        window.__EDGE_SYNC_SET_LOCALE__(window.__EDGE_SYNC_LOCALE__);
+      }
+      formatLocalTimestamps();
+    }
+    window.__EDGE_SYNC_REFRESH__ = refreshAdminData;
+
+    // Symmetric dialog cancel/backdrop/close + mobile Bottom Sheet swipe-to-dismiss
     document.querySelectorAll('dialog').forEach((dlg) => {
+      dlg.addEventListener('cancel', (e) => {
+        e.preventDefault();
+        closeDialog(dlg);
+      });
+      dlg.addEventListener('close', () => {
+        clearDragDepthStyles();
+        dlg.style.transform = '';
+        dlg.style.removeProperty('--sheet-drag-y');
+        dlg.classList.remove('is-dragging', 'is-closing');
+        syncModalDepth();
+      });
       dlg.addEventListener('click', (e) => {
-        if (e.target === dlg) dlg.close();
+        if (e.target === dlg) closeDialog(dlg);
+      });
+
+      let startY = 0;
+      let deltaY = 0;
+      let tracking = false;
+      dlg.addEventListener('touchstart', (e) => {
+        if (!isMobileViewport() || e.touches.length !== 1 || dlg.scrollTop > 0) return;
+        const target = e.target;
+        if (target && target.closest && target.closest('input, textarea, select')) return;
+        startY = e.touches[0].clientY;
+        deltaY = 0;
+        tracking = true;
+      }, { passive: true });
+      dlg.addEventListener('touchmove', (e) => {
+        if (!tracking || e.touches.length !== 1) return;
+        if (dlg.scrollTop > 0) { tracking = false; clearDragDepthStyles(); return; }
+        deltaY = e.touches[0].clientY - startY;
+        if (deltaY > 6) {
+          const clamped = Math.min(deltaY, 320);
+          dlg.classList.add('is-dragging');
+          dlg.style.transform = 'translateY(' + clamped + 'px)';
+          document.body.classList.add('is-sheet-dragging');
+          if (mainEl && !REDUCED_MOTION) {
+            const p = Math.min(1, clamped / 260);
+            mainEl.style.transform = 'scale(' + (0.975 + 0.025 * p).toFixed(4) + ')';
+            mainEl.style.opacity = (0.9 + 0.1 * p).toFixed(3);
+          }
+        }
+      }, { passive: true });
+      dlg.addEventListener('touchend', () => {
+        if (!tracking) return;
+        tracking = false;
+        dlg.classList.remove('is-dragging');
+        const finalY = Math.min(Math.max(deltaY, 0), 320);
+        clearDragDepthStyles();
+        if (finalY > 76) {
+          dlg.style.setProperty('--sheet-drag-y', finalY + 'px');
+          dlg.style.transform = '';
+          closeDialog(dlg);
+        } else {
+          dlg.style.transform = '';
+        }
+        deltaY = 0;
+      });
+      dlg.addEventListener('touchcancel', () => {
+        if (!tracking) return;
+        tracking = false;
+        deltaY = 0;
+        dlg.classList.remove('is-dragging');
+        dlg.style.transform = '';
+        clearDragDepthStyles();
       });
     });
     document.querySelectorAll('[data-close-dialog]').forEach((b) => {
       b.addEventListener('click', () => {
         const dlg = document.getElementById(b.dataset.closeDialog);
-        if (dlg) dlg.close();
+        if (dlg) closeDialog(dlg);
       });
     });
 
@@ -2390,45 +3321,58 @@ export function renderAdminPage(params: {
       window.location.href = '/';
     });
 
-    document.querySelectorAll('[data-copy]').forEach((b) => {
-      b.addEventListener('click', async () => {
-        await navigator.clipboard.writeText(b.dataset.copy);
-        b.textContent = t('copied');
-      });
-    });
-    document.querySelectorAll('[data-copy-entry]').forEach((b) => {
-      b.addEventListener('click', async () => {
-        await navigator.clipboard.writeText(b.dataset.copyEntry);
-        b.textContent = t('btnCopiedEntry');
-        setTimeout(() => { b.textContent = t('btnSelfEntry'); }, 1600);
-      });
-    });
-    document.querySelectorAll('[data-revoke]').forEach((b) => {
-      b.addEventListener('click', async () => {
-        const res = await fetch('/api/admin/invites/' + encodeURIComponent(b.dataset.revoke), { method: 'DELETE' });
-        if (res.ok) window.location.reload();
+    // Event delegation so buttons keep working seamlessly across zero-reload refreshes
+    document.addEventListener('click', async (e) => {
+      const target = e.target && e.target.closest ? e.target.closest('button') : null;
+      if (!target) return;
+
+      if (target.dataset.copy) {
+        await navigator.clipboard.writeText(target.dataset.copy);
+        target.textContent = t('copied');
+        return;
+      }
+      if (target.dataset.copyEntry) {
+        await navigator.clipboard.writeText(target.dataset.copyEntry);
+        target.textContent = t('btnCopiedEntry');
+        setTimeout(() => { target.textContent = t('btnSelfEntry'); }, 1600);
+        return;
+      }
+      if (target.dataset.revoke) {
+        const res = await fetch('/api/admin/invites/' + encodeURIComponent(target.dataset.revoke), { method: 'DELETE' });
+        if (res.ok) await refreshAdminData();
         else showTop(t('revokeFailed'), false);
-      });
-    });
-    const pruneBtn = document.getElementById('prune-invites-btn');
-    if (pruneBtn) {
-      pruneBtn.addEventListener('click', async () => {
-        pruneBtn.disabled = true;
-        pruneBtn.textContent = t('pruningText');
+        return;
+      }
+      if (target.id === 'prune-invites-btn') {
+        target.disabled = true;
+        target.textContent = t('pruningText');
         const res = await fetch('/api/admin/invites/inactive', { method: 'DELETE' });
-        if (res.ok) window.location.reload();
+        if (res.ok) await refreshAdminData();
         else {
           showTop(t('pruneFailed'), false);
-          pruneBtn.disabled = false;
-          pruneBtn.textContent = t('btnPruneInactive');
+          target.disabled = false;
+          target.textContent = t('btnPruneInactive');
         }
-      });
-    }
+        return;
+      }
+      if (target.dataset.action === 'pair-self') {
+        handlePairSelfClick(target);
+        return;
+      }
+      if (target.dataset.action === 'quota') {
+        handleQuotaClick(target);
+        return;
+      }
+      if (target.dataset.action === 'reset') {
+        handleResetClick(target);
+        return;
+      }
+    });
 
     // Dialog 1: Admin Self Pairing
     const pairDialog = document.getElementById('pair-dialog');
     const pdForm = document.getElementById('pd-form');
-    const pdLoading = document.getElementById('pd-loading');
+    const pdSkeleton = document.getElementById('pd-skeleton');
     const pdResult = document.getElementById('pd-result');
     const pdMsg = document.getElementById('pd-msg');
     const pdPass = document.getElementById('pd-password');
@@ -2437,8 +3381,24 @@ export function renderAdminPage(params: {
     let pdDeadline = 0;
     let pdLockTimer = null;
     let pdLockLeft = 0;
+    let pairReqSeq = 0;
+
+    function setPdSubmitShimmer(active, label) {
+      pdSubmit.disabled = active;
+      pdSubmit.classList.toggle('is-shimmering', active);
+      if (active) {
+        pdSubmit.innerHTML = '';
+        const span = document.createElement('span');
+        span.className = 'btn-label';
+        span.textContent = label;
+        pdSubmit.appendChild(span);
+      } else {
+        pdSubmit.textContent = label;
+      }
+    }
 
     function resetPairDialog() {
+      pairReqSeq += 1;
       if (pdTimer) { clearInterval(pdTimer); pdTimer = null; }
       if (pdLockTimer) { clearInterval(pdLockTimer); pdLockTimer = null; }
       pdDeadline = 0;
@@ -2446,13 +3406,13 @@ export function renderAdminPage(params: {
       pdPass.value = '';
       pdMsg.className = 'msg';
       pdMsg.textContent = '';
-      pdSubmit.disabled = false;
-      pdSubmit.textContent = t('pdSubmit');
+      setPdSubmitShimmer(false, t('pdSubmit'));
       document.getElementById('pd-qr').innerHTML = '';
       document.getElementById('pd-payload').textContent = '';
-      pdLoading.classList.add('hidden');
+      pdSkeleton.classList.add('hidden');
       pdForm.classList.remove('hidden');
       pdResult.classList.add('hidden');
+      pdResult.classList.remove('is-entering');
     }
     pairDialog.addEventListener('close', resetPairDialog);
 
@@ -2505,9 +3465,13 @@ export function renderAdminPage(params: {
       document.getElementById('pd-payload').textContent = encoded;
       document.getElementById('pd-qr').innerHTML = window.EdgeSyncCrypto.makeQrSvg(landingUrl, 200);
       pdPass.value = '';
-      pdLoading.classList.add('hidden');
+      setPdSubmitShimmer(false, t('pdSubmit'));
+      pdSkeleton.classList.add('hidden');
       pdForm.classList.add('hidden');
       pdResult.classList.remove('hidden');
+      pdResult.classList.remove('is-entering');
+      void pdResult.offsetWidth;
+      pdResult.classList.add('is-entering');
 
       const copyLinkBtn = document.getElementById('pd-copy-link');
       copyLinkBtn.textContent = t('copyPairLink');
@@ -2526,52 +3490,53 @@ export function renderAdminPage(params: {
       pdTimer = setInterval(renderPdCountdown, 1000);
     }
 
-    document.querySelectorAll('[data-action="pair-self"]').forEach((b) => {
-      b.addEventListener('click', async () => {
-        resetPairDialog();
-        const cachedVk = readCachedVaultKey();
-        if (cachedVk) {
-          pdForm.classList.add('hidden');
-          pdLoading.classList.remove('hidden');
-          pairDialog.showModal();
-          try {
-            const pairRes = await fetch('/api/pairing/create', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ deviceName: 'Admin Self Pair' }),
-            });
-            const pairData = await pairRes.json();
-            if (pairRes.ok) {
-              showPairResult(cachedVk, pairData);
-              return;
-            }
-            if (pairRes.status === 401) {
-              clearCachedVaultKey();
-              pdMsg.textContent = t('pdSessionExpired');
-            } else {
-              pdMsg.textContent = pairData.error?.message || t('pairCreateFailed');
-            }
-            pdMsg.className = 'msg show err';
-          } catch (_) {
-            pdMsg.textContent = t('networkError');
-            pdMsg.className = 'msg show err';
+    async function handlePairSelfClick() {
+      resetPairDialog();
+      const seq = ++pairReqSeq;
+      const cachedVk = readCachedVaultKey();
+      if (cachedVk) {
+        pdForm.classList.add('hidden');
+        pdResult.classList.add('hidden');
+        pdSkeleton.classList.remove('hidden');
+        openDialog(pairDialog);
+        try {
+          const pairRes = await fetch('/api/pairing/create', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ deviceName: 'Admin Self Pair' }),
+          });
+          const pairData = await pairRes.json();
+          if (seq !== pairReqSeq || !pairDialog.open) return;
+          if (pairRes.ok) {
+            showPairResult(cachedVk, pairData);
+            return;
           }
-          pdLoading.classList.add('hidden');
-          pdForm.classList.remove('hidden');
-          pdPass.focus();
-          return;
+          if (pairRes.status === 401) {
+            clearCachedVaultKey();
+            pdMsg.textContent = t('pdSessionExpired');
+          } else {
+            pdMsg.textContent = pairData.error?.message || t('pairCreateFailed');
+          }
+          pdMsg.className = 'msg show err';
+        } catch (_) {
+          if (seq !== pairReqSeq || !pairDialog.open) return;
+          pdMsg.textContent = t('networkError');
+          pdMsg.className = 'msg show err';
         }
-        pairDialog.showModal();
+        pdSkeleton.classList.add('hidden');
+        pdForm.classList.remove('hidden');
         pdPass.focus();
-      });
-    });
+        return;
+      }
+      openDialog(pairDialog);
+      pdPass.focus();
+    }
 
     pdForm.addEventListener('submit', async (e) => {
       e.preventDefault();
       pdMsg.className = 'msg';
       const password = pdPass.value;
-      pdSubmit.disabled = true;
-      pdSubmit.textContent = t('derivingKey');
+      setPdSubmitShimmer(true, t('derivingKey'));
       try {
         const saltRes = await fetch('/api/auth/salt?username=' + encodeURIComponent(ADMIN_USERNAME));
         const saltData = await saltRes.json();
@@ -2579,10 +3544,10 @@ export function renderAdminPage(params: {
           pdMsg.textContent = saltData.error?.message || t('pdWrongPassword');
           pdMsg.className = 'msg show err';
           if (saltRes.status === 429 && saltData.error?.retryAfterSeconds) {
+            setPdSubmitShimmer(false, t('pdSubmit'));
             startPdCooldown(saltData.error.retryAfterSeconds);
           } else {
-            pdSubmit.disabled = false;
-            pdSubmit.textContent = t('pdSubmit');
+            setPdSubmitShimmer(false, t('pdSubmit'));
           }
           return;
         }
@@ -2597,10 +3562,10 @@ export function renderAdminPage(params: {
           pdMsg.textContent = loginData.error?.message || t('pdWrongPassword');
           pdMsg.className = 'msg show err';
           if (loginRes.status === 429 && loginData.error?.retryAfterSeconds) {
+            setPdSubmitShimmer(false, t('pdSubmit'));
             startPdCooldown(loginData.error.retryAfterSeconds);
           } else {
-            pdSubmit.disabled = false;
-            pdSubmit.textContent = t('pdSubmit');
+            setPdSubmitShimmer(false, t('pdSubmit'));
           }
           return;
         }
@@ -2608,8 +3573,7 @@ export function renderAdminPage(params: {
         if (!okKey) {
           pdMsg.textContent = t('keyCheckFailed');
           pdMsg.className = 'msg show err';
-          pdSubmit.disabled = false;
-          pdSubmit.textContent = t('pdSubmit');
+          setPdSubmitShimmer(false, t('pdSubmit'));
           return;
         }
         writeCachedVaultKey(derived.vaultKeyB64);
@@ -2622,16 +3586,14 @@ export function renderAdminPage(params: {
         if (!pairRes.ok) {
           pdMsg.textContent = pairData.error?.message || t('pairCreateFailed');
           pdMsg.className = 'msg show err';
-          pdSubmit.disabled = false;
-          pdSubmit.textContent = t('pdSubmit');
+          setPdSubmitShimmer(false, t('pdSubmit'));
           return;
         }
         showPairResult(derived.vaultKeyB64, pairData);
       } catch (_) {
         pdMsg.textContent = t('cryptoError');
         pdMsg.className = 'msg show err';
-        pdSubmit.disabled = false;
-        pdSubmit.textContent = t('pdSubmit');
+        setPdSubmitShimmer(false, t('pdSubmit'));
       }
     });
 
@@ -2674,23 +3636,21 @@ export function renderAdminPage(params: {
       b.addEventListener('click', () => { qdMaxFile.value = b.dataset.qdMaxfile; refreshQuotaValidation(); });
     });
 
-    document.querySelectorAll('[data-action="quota"]').forEach((b) => {
-      b.addEventListener('click', () => {
-        qdTargetUserId = b.dataset.id;
-        qdTargetName = b.dataset.name;
-        qdTargetUsedBytes = Number(b.dataset.used || 0);
-        document.getElementById('quota-dialog-title').textContent = t('qdTitle') + ' · ' + qdTargetName;
-        document.getElementById('qd-ref').textContent = t('qdRefStrip', {
-          used: fmtBytes(qdTargetUsedBytes),
-          total: fmtBytes(TOTAL_USED_BYTES),
-        });
-        qdQuota.value = b.dataset.quota;
-        qdMaxFile.value = b.dataset.maxfile;
-        qdSubmit.textContent = t('qdSaveBtn');
-        refreshQuotaValidation();
-        quotaDialog.showModal();
+    function handleQuotaClick(b) {
+      qdTargetUserId = b.dataset.id;
+      qdTargetName = b.dataset.name;
+      qdTargetUsedBytes = Number(b.dataset.used || 0);
+      document.getElementById('quota-dialog-title').textContent = t('qdTitle') + ' · ' + qdTargetName;
+      document.getElementById('qd-ref').textContent = t('qdRefStrip', {
+        used: fmtBytes(qdTargetUsedBytes),
+        total: fmtBytes(totalUsedBytes),
       });
-    });
+      qdQuota.value = b.dataset.quota;
+      qdMaxFile.value = b.dataset.maxfile;
+      qdSubmit.textContent = t('qdSaveBtn');
+      refreshQuotaValidation();
+      openDialog(quotaDialog);
+    }
 
     qdForm.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -2714,8 +3674,8 @@ export function renderAdminPage(params: {
           qdSubmit.textContent = t('qdSaveBtn');
           return;
         }
-        quotaDialog.close();
-        window.location.reload();
+        closeDialog(quotaDialog);
+        await refreshAdminData();
       } catch (_) {
         qdMsg.textContent = t('networkError');
         qdMsg.className = 'msg show err';
@@ -2735,23 +3695,21 @@ export function renderAdminPage(params: {
     let rdCompleted = false;
 
     resetDialog.addEventListener('close', () => {
-      if (rdCompleted) window.location.reload();
+      if (rdCompleted) refreshAdminData();
     });
 
-    document.querySelectorAll('[data-action="reset"]').forEach((b) => {
-      b.addEventListener('click', () => {
-        rdTargetUserId = b.dataset.id;
-        rdTargetName = b.dataset.name;
-        rdCompleted = false;
-        document.getElementById('rd-lead').textContent = t('rdConfirmLead', { user: rdTargetName });
-        rdMsg.className = 'msg';
-        rdSubmit.disabled = false;
-        rdSubmit.textContent = t('rdSubmit');
-        rdConfirm.classList.remove('hidden');
-        rdResult.classList.add('hidden');
-        resetDialog.showModal();
-      });
-    });
+    function handleResetClick(b) {
+      rdTargetUserId = b.dataset.id;
+      rdTargetName = b.dataset.name;
+      rdCompleted = false;
+      document.getElementById('rd-lead').textContent = t('rdConfirmLead', { user: rdTargetName });
+      rdMsg.className = 'msg';
+      rdSubmit.disabled = false;
+      rdSubmit.textContent = t('rdSubmit');
+      rdConfirm.classList.remove('hidden');
+      rdResult.classList.add('hidden');
+      openDialog(resetDialog);
+    }
 
     rdSubmit.addEventListener('click', async () => {
       rdMsg.className = 'msg';
@@ -2795,7 +3753,7 @@ export function renderAdminPage(params: {
     });
 
     document.getElementById('rd-done').addEventListener('click', () => {
-      resetDialog.close();
+      closeDialog(resetDialog);
     });
 
     // Dialog 4: Create New Invite
@@ -2839,7 +3797,7 @@ export function renderAdminPage(params: {
     });
 
     inviteDialog.addEventListener('close', () => {
-      if (idCompleted) window.location.reload();
+      if (idCompleted) refreshAdminData();
     });
 
     document.getElementById('open-invite-dialog').addEventListener('click', () => {
@@ -2852,7 +3810,7 @@ export function renderAdminPage(params: {
       idForm.classList.remove('hidden');
       idResult.classList.add('hidden');
       refreshInviteValidation();
-      inviteDialog.showModal();
+      openDialog(inviteDialog);
     });
 
     idForm.addEventListener('submit', async (e) => {
@@ -2899,7 +3857,7 @@ export function renderAdminPage(params: {
     });
 
     document.getElementById('id-done').addEventListener('click', () => {
-      inviteDialog.close();
+      closeDialog(inviteDialog);
     });
 
     // React to 0ms language switch inside live open dialogs & version status
@@ -2911,7 +3869,7 @@ export function renderAdminPage(params: {
         document.getElementById('quota-dialog-title').textContent = t('qdTitle') + ' · ' + qdTargetName;
         document.getElementById('qd-ref').textContent = t('qdRefStrip', {
           used: fmtBytes(qdTargetUsedBytes),
-          total: fmtBytes(TOTAL_USED_BYTES),
+          total: fmtBytes(totalUsedBytes),
         });
         refreshQuotaValidation();
       }

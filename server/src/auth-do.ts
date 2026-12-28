@@ -460,12 +460,14 @@ export class AuthDO {
     user: UserRow;
     deviceId?: string;
     deviceName?: string;
+    ttlMs?: number;
     now: number;
   }): Promise<{ token: string; deviceId: string; expiresAt: number }> {
     const token = randomBase64Url(32);
     const tokenHash = await hashSessionToken(token);
     const deviceId = params.deviceId?.trim() || randomId('dev');
-    const ttlMs = params.user.role === 'admin' ? ADMIN_SESSION_TTL_MS : SESSION_TTL_MS;
+    const ttlMs =
+      params.ttlMs ?? (params.user.role === 'admin' ? ADMIN_SESSION_TTL_MS : SESSION_TTL_MS);
     const expiresAt = params.now + ttlMs;
     this.state.storage.sql.exec(
       `INSERT INTO sessions (token_hash, role, user_id, vault_id, username, device_id, device_name, expires_at, created_at)
@@ -850,7 +852,7 @@ export class AuthDO {
       // POST /login (dual-dimension IP + username exponential backoff, uniform 401 anti-enumeration)
       if (method === 'POST' && path === '/login') {
         const body = await parseJsonBody<
-          Partial<LoginRequest> & { password?: string }
+          Partial<LoginRequest> & { password?: string; rememberMe?: boolean }
         >(request);
         if (!body || !body.username) {
           return errorResponse(400, 'BAD_REQUEST', '请提供用户名和认证密钥');
@@ -902,6 +904,10 @@ export class AuthDO {
         const session = await this.issueSession({
           user: refreshed,
           deviceName: body.deviceName ?? 'Device',
+          ttlMs:
+            refreshed.role === 'admin' && body.rememberMe === true
+              ? SESSION_TTL_MS
+              : undefined,
           now,
         });
 

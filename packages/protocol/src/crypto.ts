@@ -31,18 +31,18 @@ import {
 } from './encoding.js';
 
 function getSubtle(): SubtleCrypto {
-  if (typeof globalThis.crypto === 'undefined' || !globalThis.crypto.subtle) {
+  if (typeof crypto === 'undefined' || !crypto.subtle) {
     throw new Error('Web Crypto API (crypto.subtle) is not available in this environment');
   }
-  return globalThis.crypto.subtle;
+  return crypto.subtle;
 }
 
 export function randomBytes(length: number): Uint8Array<ArrayBuffer> {
-  if (typeof globalThis.crypto === 'undefined' || !globalThis.crypto.getRandomValues) {
+  if (typeof crypto === 'undefined' || !crypto.getRandomValues) {
     throw new Error('Web Crypto API (crypto.getRandomValues) is not available');
   }
   const bytes = new Uint8Array(length);
-  globalThis.crypto.getRandomValues(bytes);
+  crypto.getRandomValues(bytes);
   return bytes;
 }
 

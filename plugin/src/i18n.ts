@@ -1,3 +1,4 @@
+import { getLanguage } from "obsidian";
 import {
   resolveLocale,
   SUPPORTED_LOCALES,
@@ -91,7 +92,7 @@ const ZH_CN = {
   "settings.scopeBadgeNotesOnly": "仅笔记 · ≤{maxMB} MB",
   "settings.scopeBadgeWithConfig": "含配置 · ≤{maxMB} MB",
   "settings.syncObsidianName": "同步插件与外观配置",
-  "settings.syncObsidianDesc": "开启后同步 .obsidian 下的插件与主题配置；始终自动排除 workspace*.json、临时锁与缓存，部分插件变更需重启 Obsidian 后生效。",
+  "settings.syncObsidianDesc": "同步配置目录下的插件与主题设置；始终排除 workspace*.json、锁文件、缓存与本机令牌，系统钥匙串由设备托管不同步。部分插件变更需重启生效。",
   "settings.maxFileSizeName": "大附件跳过阈值（MB）",
   "settings.maxFileSizeDesc": "超过此大小的本地或远端附件将自动跳过传输，且绝不会反向删除云端已有文件（当前平台默认 {defaultMB} MB）。",
   "settings.customIgnoreName": "自定义忽略路径",
@@ -258,7 +259,7 @@ const EN: I18nDictionary = {
   "settings.scopeBadgeNotesOnly": "Notes only · ≤{maxMB} MB",
   "settings.scopeBadgeWithConfig": "With config · ≤{maxMB} MB",
   "settings.syncObsidianName": "Sync plugins & appearance",
-  "settings.syncObsidianDesc": "Syncs plugin and theme settings in .obsidian. Always excludes workspace*.json, lock files, and caches; some plugin changes require restarting Obsidian.",
+  "settings.syncObsidianDesc": "Syncs plugin and theme settings in the vault config folder. Always excludes workspace*.json, lock files, caches, and local tokens; OS Keychain secrets stay device-local and are not synced. Some changes require restarting Obsidian.",
   "settings.maxFileSizeName": "Large attachment skip limit (MB)",
   "settings.maxFileSizeDesc": "Local or remote files above this size are skipped without ever deleting existing cloud copies (platform default: {defaultMB} MB).",
   "settings.customIgnoreName": "Custom ignore paths",
@@ -416,7 +417,7 @@ const JA: I18nDictionary = {
   "settings.scopeBadgeNotesOnly": "ノートのみ · ≤{maxMB} MB",
   "settings.scopeBadgeWithConfig": "設定含む · ≤{maxMB} MB",
   "settings.syncObsidianName": "プラグインと外観設定を同期",
-  "settings.syncObsidianDesc": ".obsidian 内のプラグイン・テーマ設定を同期します。workspace*.json やロック・キャッシュは常に除外され、一部設定は再起動後に反映されます。",
+  "settings.syncObsidianDesc": "設定フォルダ内のプラグイン・テーマ設定を同期します。workspace*.json、ロック、キャッシュ、端末トークンは常に除外され、OSキーチェーンのシークレットは端末ローカル管理のため同期されません。",
   "settings.maxFileSizeName": "大容量添付ファイルのスキップ上限（MB）",
   "settings.maxFileSizeDesc": "このサイズを超える添付ファイルは転送をスキップし、クラウド上の既存ファイルを削除することは決してありません（既定 {defaultMB} MB）。",
   "settings.customIgnoreName": "カスタム除外パス",
@@ -574,7 +575,7 @@ const KO: I18nDictionary = {
   "settings.scopeBadgeNotesOnly": "노트만 · ≤{maxMB} MB",
   "settings.scopeBadgeWithConfig": "설정 포함 · ≤{maxMB} MB",
   "settings.syncObsidianName": "플러그인 및 외관 설정 동기화",
-  "settings.syncObsidianDesc": ".obsidian 폴더의 플러그인·테마 설정을 동기화합니다. workspace*.json, 잠금 파일 및 캐시는 항상 제외되며 일부 변경은 Obsidian 재시작 후 적용됩니다.",
+  "settings.syncObsidianDesc": "설정 폴더의 플러그인·테마 설정을 동기화합니다. workspace*.json, 잠금 파일, 캐시 및 로컬 토큰은 항상 제외되며, OS 키체인 시크릿은 기기 로컬로 관리되어 동기화되지 않습니다.",
   "settings.maxFileSizeName": "대용량 첨부파일 건너뛰기 기준 (MB)",
   "settings.maxFileSizeDesc": "이 크기를 초과하는 로컬/원격 파일은 전송을 건너뛰며, 클라우드의 기존 파일을 삭제하지 않습니다(기본 {defaultMB} MB).",
   "settings.customIgnoreName": "사용자 지정 제외 경로",
@@ -667,21 +668,21 @@ export const LANGUAGE_LABELS: Record<SupportedLocale, string> = {
 
 export function detectRuntimeLocale(): SupportedLocale {
   let raw: string | null | undefined;
-  if (typeof window !== "undefined") {
-    try {
-      raw = window.localStorage?.getItem("language");
-    } catch {
-      raw = undefined;
+  try {
+    if (typeof getLanguage === "function") {
+      raw = getLanguage();
     }
+  } catch {
+    raw = undefined;
   }
-  if (!raw) {
-    const maybeMoment = (globalThis as unknown as { moment?: { locale?: () => string } }).moment;
+  if (!raw && typeof window !== "undefined") {
+    const maybeMoment = (window as Window & { moment?: { locale?: () => string } }).moment;
     if (maybeMoment && typeof maybeMoment.locale === "function") {
       raw = maybeMoment.locale();
     }
-  }
-  if (!raw && typeof globalThis.navigator !== "undefined") {
-    raw = globalThis.navigator.language;
+    if (!raw && window.navigator?.language) {
+      raw = window.navigator.language;
+    }
   }
   return resolveLocale(raw);
 }

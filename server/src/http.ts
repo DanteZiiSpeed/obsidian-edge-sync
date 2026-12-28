@@ -65,7 +65,8 @@ export function htmlResponse(
 
 export async function parseJsonBody<T>(request: Request): Promise<T | null> {
   try {
-    return (await request.json()) as T;
+    const raw: unknown = await request.json();
+    return raw as T;
   } catch {
     return null;
   }

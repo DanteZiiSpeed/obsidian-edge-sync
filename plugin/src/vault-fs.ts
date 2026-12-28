@@ -15,6 +15,7 @@ export interface VaultListResult {
  * Pure browser/Obsidian abstraction over app.vault.adapter (zero Node.js fs).
  */
 export interface VaultIO {
+  readonly configDir?: string;
   exists(path: string): Promise<boolean>;
   readBinary(path: string): Promise<Uint8Array>;
   writeBinary(path: string, data: Uint8Array): Promise<void>;
@@ -78,10 +79,16 @@ export async function listFilesRecursively(
 }
 
 export class ObsidianVaultIO implements VaultIO {
+  private readonly app: App;
   private readonly adapter: DataAdapter;
 
   constructor(app: App) {
+    this.app = app;
     this.adapter = app.vault.adapter;
+  }
+
+  get configDir(): string {
+    return this.app.vault.configDir;
   }
 
   async exists(path: string): Promise<boolean> {

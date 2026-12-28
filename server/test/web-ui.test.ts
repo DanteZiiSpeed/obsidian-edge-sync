@@ -12,6 +12,7 @@ import {
 } from '@edge-sync/protocol';
 import { describe, expect, it } from 'vitest';
 import { SERVER_LOCALES, SERVER_TRANSLATIONS } from '../src/i18n';
+import { PWA_MANIFEST } from '../src/pwa';
 import {
   renderAdminPage,
   renderBootstrapPage,
@@ -261,6 +262,9 @@ describe('Embedded SSR Web UI v0.3.0: Account Capsule, 0ms i18n, /p/:code & PWA'
     assertAllInlineScriptsParseCleanly(officialHtml);
     assertAllDataI18nKeysValid(officialHtml);
     expect(officialHtml).toContain('obsidian://show-plugin?id=edge-sync');
+    expect(officialHtml).toContain('id="step-install"');
+    expect(officialHtml).toContain('id="step-pair"');
+    expect(officialHtml).toContain('visibilitychange');
     expect(officialHtml).not.toContain('obsidian://show-plugin?id=obsidian-edge-sync');
     expect(officialHtml).not.toContain('obsidian42-brat');
   });
@@ -344,6 +348,41 @@ describe('Embedded SSR Web UI v0.3.0: Account Capsule, 0ms i18n, /p/:code & PWA'
     const selfRow = adminHtml.match(/<tr data-user-row="self"[\s\S]*?<\/tr>/)![0];
     expect(selfRow.indexOf('>配置<')).toBeLessThan(selfRow.indexOf('>配对设备<'));
     expect(selfRow).not.toContain('data-action="reset"');
+
+    // Mobile polish & regression guards: tap-highlight removed, light theme-color aligned,
+    // empty-row left-aligned, local timestamp hook, spatial depth modal, zero-reload PTR,
+    // native Top-Layer mobile account dialog, zero stacking-context trap, unified closeDialog, and 5GB storage bar
+    expect(PWA_MANIFEST.theme_color).toBe('#fafafa');
+    expect(adminHtml).toContain('-webkit-tap-highlight-color: transparent');
+    expect(adminHtml).toContain('overscroll-behavior: none');
+    expect(adminHtml).toContain('id="ptr-indicator"');
+    expect(adminHtml).toContain('id="account-dialog"');
+    expect(adminHtml).not.toContain('id="menu-backdrop"');
+    expect(adminHtml).toContain('window.__EDGE_SYNC_REFRESH__');
+    expect(adminHtml).toContain('e.preventDefault()');
+    expect(adminHtml).toContain('function openDialog(');
+    expect(adminHtml).toContain('function closeDialog(');
+    expect(adminHtml).toContain('body:has(dialog[open]:not(.is-closing)) main');
+    expect(adminHtml).toContain('--sheet-drag-y');
+    expect(adminHtml).toContain('--modal-origin-y');
+    expect(adminHtml).toContain('id="pd-skeleton"');
+    expect(adminHtml).toContain('shimmer-text');
+    expect(adminHtml).toContain('is-shimmering');
+    expect(adminHtml).toContain('to { opacity: 1; transform: none; }');
+    expect(adminHtml).toContain('tr.empty-row td');
+    expect(adminHtml).toContain('data-ts=');
+    expect(adminHtml).toContain('stat-bar-fill');
+    expect(adminHtml).toContain('has-modal');
+    expect(adminHtml).toContain('zeroKnowledgeFootnote');
+    expect(adminHtml).not.toContain('(UTC)');
+
+    // Password manager / Keychain form semantics & 30-day rememberMe on portal login
+    const portalHtml = renderPortalPage('', 'zh-CN');
+    expect(portalHtml).toContain('name="username"');
+    expect(portalHtml).toContain('name="password"');
+    expect(portalHtml).toContain('id="login-remember"');
+    expect(portalHtml).toContain('rememberMe');
+    expect(portalHtml).toContain('autocomplete="current-password"');
   });
 
   it('checks all pages across all 4 locales for zero flat lang buttons, zero prompt()/confirm(), valid data-i18n keys, and valid inline JS', () => {

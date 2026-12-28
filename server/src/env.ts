@@ -51,30 +51,41 @@ export interface Env {
   OFFICIAL_PLUGIN_MARKET?: string;
 }
 
+interface WebSocketTestFactories {
+  createPair?: () => { client: WebSocket; server: DOWebSocketLike };
+  createResponse?: (ws: WebSocket) => Response;
+}
+
+let wsTestFactories: WebSocketTestFactories | null = null;
+
+export function setWebSocketTestFactories(factories: WebSocketTestFactories | null): void {
+  wsTestFactories = factories;
+}
+
 /**
  * Runtime-safe WebSocketPair creation (Cloudflare Workers global or injected test factory).
  */
 export function createWebSocketPair(): { client: WebSocket; server: DOWebSocketLike } {
-  const g = globalThis as unknown as {
-    WebSocketPair?: new () => { 0: WebSocket; 1: DOWebSocketLike };
-  };
-  if (typeof g.WebSocketPair === 'function') {
-    const pair = new g.WebSocketPair();
-    return { client: pair[0], server: pair[1] };
+  if (wsTestFactories?.createPair) {
+    return wsTestFactories.createPair();
+  }
+  if (typeof WebSocketPair === 'function') {
+    const pair = new WebSocketPair();
+    return {
+      client: pair[0],
+      server: pair[1] as unknown as DOWebSocketLike,
+    };
   }
   throw new Error('WebSocketPair is not available in this runtime');
 }
 
 /**
  * Runtime-safe WebSocket upgrade Response (Cloudflare Workers supports `{ status: 101, webSocket }`,
- * whereas standard Node `Response` rejects status 101; tests can intercept via symbol/factory).
+ * whereas standard Node `Response` rejects status 101; tests can intercept via injected factory).
  */
 export function createWebSocketResponse(client: WebSocket): Response {
-  const g = globalThis as unknown as {
-    __createWebSocketResponse?: (ws: WebSocket) => Response;
-  };
-  if (typeof g.__createWebSocketResponse === 'function') {
-    return g.__createWebSocketResponse(client);
+  if (wsTestFactories?.createResponse) {
+    return wsTestFactories.createResponse(client);
   }
-  return new Response(null, { status: 101, webSocket: client } as ResponseInit);
+  return new Response(null, { status: 101, webSocket: client });
 }

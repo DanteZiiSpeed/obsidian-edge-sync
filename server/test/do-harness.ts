@@ -1,15 +1,16 @@
 import { DatabaseSync } from 'node:sqlite';
 import { AuthDO } from '../src/auth-do';
-import type {
-  DONamespaceLike,
-  DOStateLike,
-  DOStorageLike,
-  DOStubLike,
-  DOWebSocketLike,
-  Env,
-  SqlCursorLike,
-  SqlParam,
-  SqlStorageLike,
+import {
+  setWebSocketTestFactories,
+  type DONamespaceLike,
+  type DOStateLike,
+  type DOStorageLike,
+  type DOStubLike,
+  type DOWebSocketLike,
+  type Env,
+  type SqlCursorLike,
+  type SqlParam,
+  type SqlStorageLike,
 } from '../src/env';
 import { handleRequest } from '../src/index';
 import { VaultDO } from '../src/vault-do';
@@ -127,27 +128,23 @@ export class MockDOState implements DOStateLike {
 const WS_RESPONSE_SYMBOL = Symbol('mock-ws-client');
 
 export function installMockWebSocketGlobals(): void {
-  const g = globalThis as unknown as {
-    WebSocketPair?: new () => { 0: WebSocket; 1: DOWebSocketLike };
-    __createWebSocketResponse?: (ws: WebSocket) => Response;
-  };
-  g.WebSocketPair = class {
-    0: WebSocket;
-    1: DOWebSocketLike;
-    constructor() {
+  setWebSocketTestFactories({
+    createPair: () => {
       const client = new MockDOWebSocket();
       const server = new MockDOWebSocket();
       client.peer = server;
       server.peer = client;
-      this[0] = client as unknown as WebSocket;
-      this[1] = server;
-    }
-  };
-  g.__createWebSocketResponse = (ws: WebSocket) => {
-    const res = new Response(null, { status: 200 });
-    (res as unknown as Record<symbol, unknown>)[WS_RESPONSE_SYMBOL] = ws;
-    return res;
-  };
+      return {
+        client: client as unknown as WebSocket,
+        server,
+      };
+    },
+    createResponse: (ws: WebSocket) => {
+      const res = new Response(null, { status: 200 });
+      (res as unknown as Record<symbol, unknown>)[WS_RESPONSE_SYMBOL] = ws;
+      return res;
+    },
+  });
 }
 
 export interface ConnectedTestWs {

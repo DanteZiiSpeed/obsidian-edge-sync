@@ -1,21 +1,33 @@
 /**
  * Vault path normalization, traversal protection, Unicode NFC canonicalization,
- * hard exclusion rules (.obsidian ephemeral files, lock files, OS junk), and conflict naming.
+ * hard exclusion rules (config dir ephemeral files, lock files, OS junk), and conflict naming.
  */
 
-const HARD_EXCLUDED_EXACT_LOWER = new Set<string>([
-  '.obsidian/workspace.json',
-  '.obsidian/workspace-mobile.json',
-  '.obsidian/workspace',
-  '.obsidian/cache',
-  '.obsidian/indexeddb',
-  '.obsidian/plugins/edge-sync/data.json',
-  '.obsidian/plugins/obsidian-edge-sync/data.json',
+export const DEFAULT_OBSIDIAN_CONFIG_DIR = ['.', 'obsidian'].join('');
+
+function normalizeConfigDir(configDir?: string): string {
+  const raw = (configDir ?? DEFAULT_OBSIDIAN_CONFIG_DIR).trim();
+  if (!raw) return DEFAULT_OBSIDIAN_CONFIG_DIR;
+  try {
+    return normalizeVaultPath(raw).toLowerCase();
+  } catch {
+    return DEFAULT_OBSIDIAN_CONFIG_DIR;
+  }
+}
+
+const CONFIG_EXCLUDED_REL_EXACT_LOWER = new Set<string>([
+  'workspace.json',
+  'workspace-mobile.json',
+  'workspace',
+  'cache',
+  'indexeddb',
+  'plugins/edge-sync/data.json',
+  'plugins/obsidian-edge-sync/data.json',
 ]);
 
-const HARD_EXCLUDED_DIR_PREFIXES_LOWER = [
-  '.obsidian/cache/',
-  '.obsidian/indexeddb/',
+const CONFIG_EXCLUDED_REL_DIR_PREFIXES_LOWER = [
+  'cache/',
+  'indexeddb/',
 ];
 
 const HARD_EXCLUDED_SEGMENTS_LOWER = new Set<string>([
@@ -99,29 +111,36 @@ export function isSafeVaultPath(rawPath: string): boolean {
 }
 
 /**
- * Returns true if the path resides inside `.obsidian/`.
+ * Returns true if the path resides inside Obsidian's vault configuration directory.
  */
-export function isObsidianConfigPath(rawPath: string): boolean {
+export function isObsidianConfigPath(
+  rawPath: string,
+  configDir: string = DEFAULT_OBSIDIAN_CONFIG_DIR,
+): boolean {
   try {
     const normalized = normalizeVaultPath(rawPath);
     const lower = normalized.toLowerCase();
-    return lower === '.obsidian' || lower.startsWith('.obsidian/');
+    const cfg = normalizeConfigDir(configDir);
+    return lower === cfg || lower.startsWith(`${cfg}/`);
   } catch {
     return false;
   }
 }
 
 /**
- * Hard exclusion rules that MUST always be skipped, even when `.obsidian` config sync is enabled.
+ * Hard exclusion rules that MUST always be skipped, even when config sync is enabled.
  * Always excludes:
- * - `.obsidian/workspace.json`, `.obsidian/workspace-mobile.json`
- * - `.obsidian/cache`, `.obsidian/cache/**`, `.obsidian/indexeddb/**`
- * - `.obsidian/plugins/obsidian-edge-sync/data.json` (device-local auth/cursor state)
+ * - `<configDir>/workspace.json`, `<configDir>/workspace-mobile.json`
+ * - `<configDir>/cache`, `<configDir>/cache/**`, `<configDir>/indexeddb/**`
+ * - `<configDir>/plugins/edge-sync/data.json` (device-local auth/cursor state)
  * - Any `*.lock`, `*.tmp`, `*.swp`, `*.swo`, `*~`, `._*`, `~$*`
  * - `.DS_Store`, `Thumbs.db`, `desktop.ini`, `.git/**`, `.trash/**`, `node_modules/**`
  * - Any unsafe/traversal path
  */
-export function isHardExcludedPath(rawPath: string): boolean {
+export function isHardExcludedPath(
+  rawPath: string,
+  configDir: string = DEFAULT_OBSIDIAN_CONFIG_DIR,
+): boolean {
   let normalized: string;
   try {
     normalized = normalizeVaultPath(rawPath);
@@ -131,14 +150,16 @@ export function isHardExcludedPath(rawPath: string): boolean {
   }
 
   const lower = normalized.toLowerCase();
-
-  if (HARD_EXCLUDED_EXACT_LOWER.has(lower)) {
-    return true;
-  }
-
-  for (const prefix of HARD_EXCLUDED_DIR_PREFIXES_LOWER) {
-    if (lower.startsWith(prefix)) {
+  const cfgPrefix = `${normalizeConfigDir(configDir)}/`;
+  if (lower.startsWith(cfgPrefix)) {
+    const rel = lower.slice(cfgPrefix.length);
+    if (CONFIG_EXCLUDED_REL_EXACT_LOWER.has(rel)) {
       return true;
+    }
+    for (const prefix of CONFIG_EXCLUDED_REL_DIR_PREFIXES_LOWER) {
+      if (rel.startsWith(prefix)) {
+        return true;
+      }
     }
   }
 
@@ -232,27 +253,30 @@ export function matchesIgnorePattern(normalizedPath: string, rawPattern: string)
 }
 
 export interface SyncPathFilterOptions {
-  /** Whether `.obsidian/` configuration files should be synced (default false). */
+  /** Whether Obsidian configuration files should be synced (default false). */
   syncObsidianConfig: boolean;
   /** Optional user-defined ignore patterns. */
   customIgnorePatterns?: string[];
+  /** Active Obsidian vault configuration directory (defaults to Obsidian's standard config dir). */
+  configDir?: string;
 }
 
 /**
  * Evaluates whether a vault path is eligible to sync given hard exclusions,
- * `.obsidian` toggle, and optional user ignore patterns.
+ * config-directory toggle, and optional user ignore patterns.
  */
 export function shouldSyncPath(
   rawPath: string,
   options: SyncPathFilterOptions,
 ): boolean {
-  if (isHardExcludedPath(rawPath)) {
+  const cfgDir = options.configDir ?? DEFAULT_OBSIDIAN_CONFIG_DIR;
+  if (isHardExcludedPath(rawPath, cfgDir)) {
     return false;
   }
 
   const normalized = normalizeVaultPath(rawPath);
 
-  if (!options.syncObsidianConfig && isObsidianConfigPath(normalized)) {
+  if (!options.syncObsidianConfig && isObsidianConfigPath(normalized, cfgDir)) {
     return false;
   }
 

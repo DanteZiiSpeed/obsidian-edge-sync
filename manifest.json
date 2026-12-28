@@ -1,7 +1,7 @@
 {
   "id": "edge-sync",
   "name": "Edge Sync",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "minAppVersion": "1.5.0",
   "description": "Zero-knowledge end-to-end encrypted cross-device vault sync powered by self-hosted Cloudflare Workers and SQLite Durable Objects.",
   "author": "Maoshe",

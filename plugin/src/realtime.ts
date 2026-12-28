@@ -54,15 +54,15 @@ export class RealtimeClient {
   private disposed = false;
   private authRevoked = false;
   private backoffMs = MIN_BACKOFF_MS;
-  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  private pingTimer: ReturnType<typeof setInterval> | null = null;
+  private reconnectTimer: number | null = null;
+  private pingTimer: number | null = null;
 
   constructor(options: RealtimeClientOptions) {
     this.serverUrl = normalizeServerUrl(options.serverUrl);
     this.token = options.token;
     this.deviceId = options.deviceId;
     this.wsFactory =
-      options.wsFactory ?? ((url: string) => new globalThis.WebSocket(url) as unknown as WebSocketLike);
+      options.wsFactory ?? ((url: string) => new window.WebSocket(url) as unknown as WebSocketLike);
     this.callbacks = options.callbacks;
   }
 
@@ -191,7 +191,7 @@ export class RealtimeClient {
 
   private startPing(): void {
     this.stopPing();
-    this.pingTimer = setInterval(() => {
+    this.pingTimer = window.setInterval(() => {
       if (this.ws && this.ws.readyState === WS_OPEN) {
         try {
           this.ws.send(serializeWsMessage({ type: "ping", ts: Date.now() }));
@@ -204,7 +204,7 @@ export class RealtimeClient {
 
   private stopPing(): void {
     if (this.pingTimer !== null) {
-      clearInterval(this.pingTimer);
+      window.clearInterval(this.pingTimer);
       this.pingTimer = null;
     }
   }
@@ -214,7 +214,7 @@ export class RealtimeClient {
     if (this.reconnectTimer !== null) return;
     const delay = this.backoffMs;
     this.backoffMs = Math.min(MAX_BACKOFF_MS, this.backoffMs * 2);
-    this.reconnectTimer = setTimeout(() => {
+    this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = null;
       this.connect();
     }, delay);
@@ -223,7 +223,7 @@ export class RealtimeClient {
   private clearTimers(): void {
     this.stopPing();
     if (this.reconnectTimer !== null) {
-      clearTimeout(this.reconnectTimer);
+      window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
   }

@@ -3,6 +3,10 @@ export const Platform = {
   isDesktop: true,
 };
 
+export function getLanguage(): string {
+  return "en";
+}
+
 export async function requestUrl(_params: unknown): Promise<never> {
   throw new Error("requestUrl mock should not be called directly in unit tests; inject HttpTransport");
 }

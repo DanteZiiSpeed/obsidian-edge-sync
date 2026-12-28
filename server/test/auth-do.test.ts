@@ -1006,4 +1006,62 @@ describe('AuthDO & Admin & Pairing & Web UI', () => {
     expect(cleanData.currentRev).toBe(0);
     expect(cleanData.changes).toEqual([]);
   });
+
+  it('supports 30-day rememberMe admin cookie and auto-redirects GET / to /admin when signed in (while preserving /?u= prefill)', async () => {
+    const srv = createTestServer();
+    const adminCreds = await makeUserCredentials('owner', 'OwnerMaster!999');
+
+    await srv.fetch('/api/bootstrap', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'owner',
+        authSecret: adminCreds.authSecret,
+        salt: adminCreds.salt,
+        keyCheck: adminCreds.keyCheck,
+      }),
+    });
+
+    // Without rememberMe -> 24h (86400s) Cookie
+    const shortLogin = await srv.fetch('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'owner',
+        authSecret: adminCreds.authSecret,
+        rememberMe: false,
+      }),
+    });
+    expect(shortLogin.status).toBe(200);
+    expect(shortLogin.headers.get('Set-Cookie')).toContain('Max-Age=86400');
+
+    // With rememberMe: true -> 30d (2592000s) Cookie
+    const longLogin = await srv.fetch('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'owner',
+        authSecret: adminCreds.authSecret,
+        rememberMe: true,
+      }),
+    });
+    expect(longLogin.status).toBe(200);
+    const setCookie = longLogin.headers.get('Set-Cookie') ?? '';
+    expect(setCookie).toContain('Max-Age=2592000');
+    const cookiePair = setCookie.split(';')[0];
+
+    // Opening PWA root '/' with valid admin cookie redirects 302 directly to /admin
+    const rootRedirect = await srv.fetch('/', {
+      headers: { Cookie: cookiePair },
+    });
+    expect(rootRedirect.status).toBe(302);
+    expect(rootRedirect.headers.get('Location')).toBe('/admin');
+
+    // Explicit friend self-entry '/?u=alice' still renders login portal instead of hijacking
+    const friendEntry = await srv.fetch('/?u=alice', {
+      headers: { Cookie: cookiePair },
+    });
+    expect(friendEntry.status).toBe(200);
+    expect(await friendEntry.text()).toContain('id="login-username" value="alice"');
+  });
 });

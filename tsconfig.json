@@ -1,0 +1,13 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "noEmit": true,
+    "baseUrl": ".",
+    "paths": {
+      "@edge-sync/protocol": ["packages/protocol/src/index.ts"]
+    }
+  },
+  "include": ["plugin/src/**/*.ts", "packages/protocol/src/**/*.ts"],
+  "exclude": ["node_modules", "server", "plugin/test", "packages/protocol/test"]
+}

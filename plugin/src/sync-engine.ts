@@ -5,6 +5,7 @@ import {
   decryptChunksToFile,
   decryptMetadata,
   DEFAULT_MAX_FILE_BYTES,
+  DEFAULT_OBSIDIAN_CONFIG_DIR,
   derivePathId,
   encryptFileToChunks,
   encryptMetadata,
@@ -120,8 +121,8 @@ export class SyncEngine {
 
   /** Debounced local changes queued for the next batch. */
   private readonly pendingChanges = new Map<string, LocalChangeKind>();
-  private debounceTimer: ReturnType<typeof setTimeout> | null = null;
-  private maxWaitTimer: ReturnType<typeof setTimeout> | null = null;
+  private debounceTimer: number | null = null;
+  private maxWaitTimer: number | null = null;
 
   private runningSync: Promise<void> | null = null;
   private rerunRequested = false;
@@ -226,12 +227,17 @@ export class SyncEngine {
     return Math.min(userLimit, serverLimit);
   }
 
+  private getConfigDir(): string {
+    return this.vaultIO.configDir || DEFAULT_OBSIDIAN_CONFIG_DIR;
+  }
+
   private canSyncPath(rawPath: string): string | null {
     const settings = this.getSettings();
     if (
       !shouldSyncPath(rawPath, {
         syncObsidianConfig: settings.syncObsidianConfig,
         customIgnorePatterns: settings.customIgnorePaths,
+        configDir: this.getConfigDir(),
       })
     ) {
       return null;
@@ -342,15 +348,15 @@ export class SyncEngine {
 
   private scheduleDebouncedFlush(): void {
     if (this.debounceTimer !== null) {
-      clearTimeout(this.debounceTimer);
+      window.clearTimeout(this.debounceTimer);
     }
-    this.debounceTimer = setTimeout(() => {
+    this.debounceTimer = window.setTimeout(() => {
       this.clearTimers();
       void this.syncNow();
     }, this.debounceMs);
 
     if (this.maxWaitTimer === null) {
-      this.maxWaitTimer = setTimeout(() => {
+      this.maxWaitTimer = window.setTimeout(() => {
         this.clearTimers();
         void this.syncNow();
       }, this.maxWaitMs);
@@ -359,11 +365,11 @@ export class SyncEngine {
 
   clearTimers(): void {
     if (this.debounceTimer !== null) {
-      clearTimeout(this.debounceTimer);
+      window.clearTimeout(this.debounceTimer);
       this.debounceTimer = null;
     }
     if (this.maxWaitTimer !== null) {
-      clearTimeout(this.maxWaitTimer);
+      window.clearTimeout(this.maxWaitTimer);
       this.maxWaitTimer = null;
     }
   }
@@ -521,16 +527,17 @@ export class SyncEngine {
   }
 
   /**
-   * Lightweight `.obsidian` config scan (invoked periodically only when `syncObsidianConfig` is enabled).
+   * Lightweight vault config-directory scan (invoked periodically only when `syncObsidianConfig` is enabled).
    */
   async scanObsidianConfigChanges(): Promise<void> {
     const settings = this.getSettings();
     if (this.paused || !isPaired(settings) || !settings.syncObsidianConfig) return;
 
-    const obsidianExists = await this.vaultIO.exists(".obsidian");
+    const configDir = this.getConfigDir();
+    const obsidianExists = await this.vaultIO.exists(configDir);
     if (!obsidianExists) return;
 
-    const listed = await listFilesRecursively(this.vaultIO, ".obsidian");
+    const listed = await listFilesRecursively(this.vaultIO, configDir);
     const present = new Set<string>();
 
     for (const rawPath of listed) {
@@ -556,9 +563,10 @@ export class SyncEngine {
       }
     }
 
+    const configPrefix = `${configDir}/`;
     for (const [path, rec] of Object.entries(this.state.files)) {
       if (rec.deleted) continue;
-      if (!path.startsWith(".obsidian/")) continue;
+      if (!path.startsWith(configPrefix)) continue;
       if (!this.canSyncPath(path)) continue;
       if (this.state.skippedPaths[path]) continue;
       if (!present.has(path)) {

@@ -35,7 +35,7 @@ function normalizeTagVersion(tagName: unknown): string | null {
  * and 2.5s abort timeout. Gracefully degrades to `latestVersion: null` on any failure.
  */
 export async function getVersionInfo(
-  fetchImpl: typeof fetch = globalThis.fetch,
+  fetchImpl: typeof fetch = fetch,
   now = Date.now(),
 ): Promise<VersionInfoResponse> {
   if (cachedEntry && cachedEntry.expiresAt > now) {
@@ -45,16 +45,10 @@ export async function getVersionInfo(
   let latestVersion: string | null = null;
   let updateAvailable = false;
 
-  const controller = typeof AbortController === 'function' ? new AbortController() : null;
-  const timeoutId = controller
-    ? setTimeout(() => {
-        try {
-          controller.abort();
-        } catch {
-          // ignore
-        }
-      }, FETCH_TIMEOUT_MS)
-    : null;
+  const signal =
+    typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+      ? AbortSignal.timeout(FETCH_TIMEOUT_MS)
+      : undefined;
 
   try {
     const res = await fetchImpl(GITHUB_LATEST_API_URL, {
@@ -62,11 +56,15 @@ export async function getVersionInfo(
         'User-Agent': 'edge-sync-worker',
         Accept: 'application/vnd.github+json',
       },
-      ...(controller ? { signal: controller.signal } : {}),
+      ...(signal ? { signal } : {}),
     });
     if (res.ok) {
-      const json = (await res.json()) as { tag_name?: unknown };
-      latestVersion = normalizeTagVersion(json?.tag_name);
+      const json: unknown = await res.json();
+      const tagName =
+        typeof json === 'object' && json !== null && 'tag_name' in json
+          ? (json as { tag_name?: unknown }).tag_name
+          : undefined;
+      latestVersion = normalizeTagVersion(tagName);
       if (latestVersion) {
         updateAvailable = compareSemver(latestVersion, APP_VERSION) > 0;
       }
@@ -75,10 +73,6 @@ export async function getVersionInfo(
     // Graceful degradation on network error / timeout / invalid JSON
     latestVersion = null;
     updateAvailable = false;
-  } finally {
-    if (timeoutId !== null) {
-      clearTimeout(timeoutId);
-    }
   }
 
   const data: VersionInfoResponse = {

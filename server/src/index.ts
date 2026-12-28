@@ -49,6 +49,8 @@ export { AuthDO, VaultDO };
 
 const AUTH_DO_NAME = 'global-auth';
 const ADMIN_COOKIE_NAME = 'edge_sync_admin';
+const ADMIN_COOKIE_DEFAULT_MAX_AGE = 24 * 60 * 60;
+const ADMIN_COOKIE_REMEMBER_MAX_AGE = 30 * 24 * 60 * 60;
 const LANG_COOKIE_MAX_AGE = 365 * 24 * 60 * 60;
 
 function getAuthStub(env: Env): DOStubLike {
@@ -194,6 +196,22 @@ export async function handleRequest(
       return htmlResponse(renderBootstrapPage(locale), 200, langHeaders);
     }
     const prefillUsername = url.searchParams.get('u')?.trim() ?? '';
+    if (!prefillUsername) {
+      const adminToken = extractAdminToken(request);
+      if (adminToken) {
+        const verified = await verifyToken(env, adminToken, 'admin');
+        if (verified.ok) {
+          return new Response(null, {
+            status: 302,
+            headers: {
+              Location: '/admin',
+              'Cache-Control': 'no-store',
+              ...langHeaders,
+            },
+          });
+        }
+      }
+    }
     return htmlResponse(renderPortalPage(prefillUsername, locale), 200, langHeaders);
   }
 
@@ -208,7 +226,7 @@ export async function handleRequest(
       expired: boolean;
       expiresAt?: number;
     };
-    const officialMarket = env.OFFICIAL_PLUGIN_MARKET === 'true';
+    const officialMarket = env.OFFICIAL_PLUGIN_MARKET !== 'false';
     return htmlResponse(
       renderPairingLandingPage({
         code,
@@ -383,16 +401,25 @@ export async function handleRequest(
   }
 
   if (method === 'POST' && path === '/api/auth/login') {
+    const rawBody = await request.text();
+    let rememberMe = false;
+    try {
+      const parsed = JSON.parse(rawBody) as { rememberMe?: unknown };
+      rememberMe = parsed?.rememberMe === true;
+    } catch {
+      rememberMe = false;
+    }
     const res = await auth.fetch('http://auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Client-IP': clientIp },
-      body: await request.text(),
+      body: rawBody,
     });
     if (!res.ok) return res;
     const data = (await res.json()) as LoginResponse;
     const extraHeaders: Record<string, string> = {};
     if (data.user.role === 'admin') {
-      extraHeaders['Set-Cookie'] = makeSessionCookie(ADMIN_COOKIE_NAME, data.token, 86400, secure);
+      const maxAge = rememberMe ? ADMIN_COOKIE_REMEMBER_MAX_AGE : ADMIN_COOKIE_DEFAULT_MAX_AGE;
+      extraHeaders['Set-Cookie'] = makeSessionCookie(ADMIN_COOKIE_NAME, data.token, maxAge, secure);
     }
     return jsonResponse(data, 200, extraHeaders);
   }

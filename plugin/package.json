@@ -1,6 +1,6 @@
 {
   "name": "@edge-sync/plugin",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "private": true,
   "description": "Zero-Node-dependency cross-platform Obsidian plugin for Edge Sync (Desktop, iOS, Android)",
   "type": "module",

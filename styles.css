@@ -1,11 +1,45 @@
-/* Edge Sync — Restrained, zero-noise, tabular-nums UI styles (v0.3.0 Desktop + Mobile) */
+/* Edge Sync — Restrained, zero-noise, tabular-nums UI styles (v0.3.2 Desktop + Mobile) */
+
+.edge-sync-settings,
+.edge-sync-settings *,
+.edge-sync-panel-modal,
+.edge-sync-panel-modal *,
+.edge-sync-confirm-modal,
+.edge-sync-confirm-modal *,
+.edge-sync-qr-modal,
+.edge-sync-qr-modal *,
+.edge-sync-form,
+.edge-sync-form *,
+.edge-sync-history-list,
+.edge-sync-history-list *,
+.edge-sync-conflict-list,
+.edge-sync-conflict-list *,
+.edge-sync-status-btn {
+  -webkit-tap-highlight-color: transparent;
+}
+
+.edge-sync-settings button:focus:not(:focus-visible),
+.edge-sync-settings summary:focus:not(:focus-visible),
+.edge-sync-panel-modal button:focus:not(:focus-visible),
+.edge-sync-confirm-modal button:focus:not(:focus-visible),
+.edge-sync-qr-modal button:focus:not(:focus-visible),
+.edge-sync-qr-modal summary:focus:not(:focus-visible),
+.edge-sync-status-btn:focus:not(:focus-visible) {
+  outline: none;
+  box-shadow: none;
+}
 
 .edge-sync-tabular {
   font-variant-numeric: tabular-nums;
 }
 
-.edge-sync-hidden {
-  display: none !important;
+.edge-sync-hidden,
+.edge-sync-settings .edge-sync-hidden,
+.edge-sync-settings .edge-sync-error-inline.edge-sync-hidden,
+.edge-sync-settings .edge-sync-update-slot.edge-sync-hidden,
+.edge-sync-form .edge-sync-error-inline.edge-sync-hidden,
+.modal .edge-sync-hidden {
+  display: none;
 }
 
 /* Status bar / mobile top bar single universal icon */
@@ -172,6 +206,7 @@
   line-height: 1.5;
   color: var(--text-muted);
   margin-top: 4px;
+  text-wrap: pretty;
 }
 
 .edge-sync-input {

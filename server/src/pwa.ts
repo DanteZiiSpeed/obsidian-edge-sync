@@ -23,7 +23,7 @@ export const PWA_MANIFEST = {
   scope: '/',
   display: 'standalone',
   background_color: '#fafafa',
-  theme_color: '#111827',
+  theme_color: '#fafafa',
   icons: [
     {
       src: '/icon.svg',
@@ -59,8 +59,9 @@ function buildOfflineFallbackHtml(locale: ServerLocale): string {
   <style>
     :root { --bg: #fafafa; --surface: #fff; --border: #e5e7eb; --text: #111827; --muted: #6b7280; --accent: #111827; --accent-fg: #fff; }
     @media (prefers-color-scheme: dark) { :root { --bg: #0c0d0f; --surface: #14161a; --border: #262932; --text: #f3f4f6; --muted: #9ca3af; --accent: #f3f4f6; --accent-fg: #111827; } }
-    * { box-sizing: border-box; }
-    body { margin: 0; min-height: 100dvh; display: flex; align-items: center; justify-content: center; padding: 24px; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html { background: var(--bg); }
+    body { margin: 0; min-height: 100dvh; display: flex; align-items: center; justify-content: center; padding: 24px; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; overscroll-behavior-x: none; }
     .card { width: min(380px, 100%); background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 24px; display: flex; flex-direction: column; gap: 12px; }
     h1 { margin: 0; font-size: 18px; }
     p { margin: 0; font-size: 13px; color: var(--muted); line-height: 1.5; }
