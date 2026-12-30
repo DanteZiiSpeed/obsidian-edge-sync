@@ -1,15 +1,17 @@
 import {
   base64UrlToBytes,
   buildConflictPath,
-  CHUNK_SIZE,
-  decryptChunksToFile,
+  decryptChunk,
   decryptMetadata,
   DEFAULT_MAX_FILE_BYTES,
   DEFAULT_OBSIDIAN_CONFIG_DIR,
   derivePathId,
+  encryptChunk,
   encryptFileToChunks,
   encryptMetadata,
+  LARGE_FILE_CHUNK_THRESHOLD_BYTES,
   normalizeVaultPath,
+  selectChunkSizeForFile,
   shouldSyncPath,
   threeWayMerge,
   type FileMetadata,
@@ -53,6 +55,10 @@ const TEXT_EXTENSIONS = new Set([
 ]);
 
 const MAX_BASE_SNAPSHOT_BYTES = 2 * 1024 * 1024; // 2 MiB text base cache limit
+const DEFAULT_CHUNK_CONCURRENCY = 2;
+const DEFAULT_CHUNK_MAX_RETRIES = 3;
+const DEFAULT_CHUNK_RETRY_BASE_DELAY_MS = 400;
+const LARGE_TRANSFER_UI_BYTES_THRESHOLD = 5 * 1024 * 1024; // 5 MiB triggers compact status-bar live progress
 
 export function isTextFilePath(normalizedPath: string): boolean {
   const lower = normalizedPath.toLowerCase();
@@ -71,9 +77,14 @@ export interface SyncEngineOptions {
   saveState: () => Promise<void>;
   onStatusChange?: (status: SyncStatusState) => void;
   onAuthRevoked?: (reason: string) => void;
+  onBulkTransferChange?: (active: boolean) => void;
+  onNetworkActivity?: () => void;
   debounceMs?: number;
   maxWaitMs?: number;
   internalWriteHoldMs?: number;
+  chunkConcurrency?: number;
+  chunkMaxRetries?: number;
+  chunkRetryBaseDelayMs?: number;
   now?: () => number;
 }
 
@@ -109,11 +120,19 @@ export class SyncEngine {
   private readonly saveState: () => Promise<void>;
   private readonly onStatusChange?: (status: SyncStatusState) => void;
   private readonly onAuthRevoked?: (reason: string) => void;
+  private readonly onBulkTransferChange?: (active: boolean) => void;
+  private readonly onNetworkActivity?: () => void;
 
   private readonly debounceMs: number;
   private readonly maxWaitMs: number;
   private readonly internalWriteHoldMs: number;
+  private readonly chunkConcurrency: number;
+  private readonly chunkMaxRetries: number;
+  private readonly chunkRetryBaseDelayMs: number;
   private readonly now: () => number;
+
+  /** Serializes fast-lane preemption checks during active bulk transfers. */
+  private preemptionPromise: Promise<void> | null = null;
 
   /** Paths currently written by remote sync (in-flight count + cooldown timestamp). */
   private readonly internalWritesActive = new Map<string, number>();
@@ -125,7 +144,7 @@ export class SyncEngine {
   private maxWaitTimer: number | null = null;
 
   private runningSync: Promise<void> | null = null;
-  private rerunRequested = false;
+  private rerunKind: "none" | "pull" | "sync" = "none";
   private paused = false;
   private status: SyncStatusState;
 
@@ -137,9 +156,14 @@ export class SyncEngine {
     this.saveState = options.saveState;
     this.onStatusChange = options.onStatusChange;
     this.onAuthRevoked = options.onAuthRevoked;
+    this.onBulkTransferChange = options.onBulkTransferChange;
+    this.onNetworkActivity = options.onNetworkActivity;
     this.debounceMs = options.debounceMs ?? 1500;
     this.maxWaitMs = options.maxWaitMs ?? 8000;
     this.internalWriteHoldMs = options.internalWriteHoldMs ?? 400;
+    this.chunkConcurrency = Math.max(1, Math.min(4, options.chunkConcurrency ?? DEFAULT_CHUNK_CONCURRENCY));
+    this.chunkMaxRetries = Math.max(0, options.chunkMaxRetries ?? DEFAULT_CHUNK_MAX_RETRIES);
+    this.chunkRetryBaseDelayMs = Math.max(0, options.chunkRetryBaseDelayMs ?? DEFAULT_CHUNK_RETRY_BASE_DELAY_MS);
     this.now = options.now ?? (() => Date.now());
 
     this.status = {
@@ -387,12 +411,13 @@ export class SyncEngine {
     if (this.paused || !isPaired(this.getSettings())) return;
 
     if (this.runningSync) {
-      this.rerunRequested = true;
+      this.rerunKind = "sync";
       await this.runningSync;
       return;
     }
 
-    const run = (async () => {
+    let succeeded = false;
+    const run = Promise.resolve().then(async () => {
       this.clearTimers();
       this.setStatus({
         phase: "syncing",
@@ -404,6 +429,7 @@ export class SyncEngine {
         await this.pullRemoteChanges();
 
         await this.saveState();
+        succeeded = true;
         if (!this.paused) {
           this.setStatus({
             phase: this.state.conflicts.length > 0 ? "conflict" : "idle",
@@ -414,19 +440,14 @@ export class SyncEngine {
       } catch (err) {
         this.handleSyncError(err);
       }
-    })();
+    });
 
     this.runningSync = run;
     try {
       await run;
     } finally {
       this.runningSync = null;
-      if (this.rerunRequested && !this.paused) {
-        this.rerunRequested = false;
-        if (this.pendingChanges.size > 0) {
-          await this.syncNow();
-        }
-      }
+      await this.drainRerun(succeeded);
     }
   }
 
@@ -436,12 +457,15 @@ export class SyncEngine {
   async pullOnly(): Promise<void> {
     if (this.paused || !isPaired(this.getSettings())) return;
     if (this.runningSync) {
-      this.rerunRequested = true;
+      if (this.rerunKind === "none") {
+        this.rerunKind = "pull";
+      }
       await this.runningSync;
       return;
     }
 
-    const run = (async () => {
+    let succeeded = false;
+    const run = Promise.resolve().then(async () => {
       this.setStatus({
         phase: "syncing",
         conflictCount: this.state.conflicts.length,
@@ -449,6 +473,7 @@ export class SyncEngine {
       try {
         await this.pullRemoteChanges();
         await this.saveState();
+        succeeded = true;
         if (!this.paused) {
           this.setStatus({
             phase: this.state.conflicts.length > 0 ? "conflict" : "idle",
@@ -459,13 +484,37 @@ export class SyncEngine {
       } catch (err) {
         this.handleSyncError(err);
       }
-    })();
+    });
 
     this.runningSync = run;
     try {
       await run;
     } finally {
       this.runningSync = null;
+      await this.drainRerun(succeeded);
+    }
+  }
+
+  private async drainRerun(lastSucceeded: boolean): Promise<void> {
+    const next = this.rerunKind;
+    this.rerunKind = "none";
+    if (this.paused || !isPaired(this.getSettings())) {
+      return;
+    }
+    if (next === "sync") {
+      await this.syncNow();
+      return;
+    }
+    if (next === "pull") {
+      if (lastSucceeded && this.pendingChanges.size > 0) {
+        await this.syncNow();
+      } else {
+        await this.pullOnly();
+      }
+      return;
+    }
+    if (lastSucceeded && this.pendingChanges.size > 0) {
+      this.scheduleDebouncedFlush();
     }
   }
 
@@ -579,12 +628,176 @@ export class SyncEngine {
     }
   }
 
+  private isRetryableTransferError(err: unknown): boolean {
+    if (err instanceof ApiError) {
+      if (err.isAuthRevoked || err.isQuotaExceeded) return false;
+      if (err.code === "NETWORK_ERROR" || err.isRateLimited || err.status >= 500) {
+        return true;
+      }
+      return false;
+    }
+    return false;
+  }
+
+  private async sleepMs(ms: number): Promise<void> {
+    if (ms <= 0) return;
+    await new Promise<void>((resolve) => {
+      window.setTimeout(resolve, ms);
+    });
+  }
+
+  private async withChunkRetry<T>(fn: () => Promise<T>): Promise<T> {
+    let attempt = 0;
+    for (;;) {
+      try {
+        const result = await fn();
+        this.onNetworkActivity?.();
+        return result;
+      } catch (err) {
+        if (this.paused || attempt >= this.chunkMaxRetries || !this.isRetryableTransferError(err)) {
+          throw err;
+        }
+        attempt++;
+        const retryAfterMs =
+          err instanceof ApiError && err.retryAfterSeconds
+            ? err.retryAfterSeconds * 1000
+            : this.chunkRetryBaseDelayMs > 0
+              ? this.chunkRetryBaseDelayMs * Math.pow(2, attempt - 1)
+              : 0;
+        await this.sleepMs(Math.min(retryAfterMs, 15_000));
+      }
+    }
+  }
+
+  private computeSpeedBps(transferredBytes: number, startedAt: number): number | undefined {
+    const elapsedMs = this.now() - startedAt;
+    if (transferredBytes <= 0 || elapsedMs <= 50) return undefined;
+    return Math.round((transferredBytes * 1000) / elapsedMs);
+  }
+
   private async pushPendingChanges(): Promise<void> {
     if (this.pendingChanges.size === 0) return;
 
     const snapshot = Array.from(this.pendingChanges.entries());
     this.pendingChanges.clear();
 
+    const threshold = this.getLocalSizeThresholdBytes();
+    const fastEntries: Array<[string, LocalChangeKind]> = [];
+    const bulkEntries: Array<{ path: string; kind: LocalChangeKind; size: number }> = [];
+
+    try {
+      for (const [path, kind] of snapshot) {
+        if (!this.canSyncPath(path)) continue;
+        if (kind === "delete") {
+          fastEntries.push([path, kind]);
+          continue;
+        }
+        const exists = await this.vaultIO.exists(path);
+        if (!exists) {
+          fastEntries.push([path, kind]);
+          continue;
+        }
+        const st = await this.vaultIO.stat(path);
+        const size = st?.size ?? 0;
+        if (size > threshold) {
+          this.state.skippedPaths[path] = {
+            path,
+            size,
+            reason: "oversize_local",
+            skippedAt: this.now(),
+          };
+          continue;
+        }
+        if (size > LARGE_FILE_CHUNK_THRESHOLD_BYTES) {
+          bulkEntries.push({ path, kind, size });
+        } else {
+          fastEntries.push([path, kind]);
+        }
+      }
+    } catch (err) {
+      for (const [path, kind] of snapshot) {
+        if (!this.pendingChanges.has(path)) {
+          this.pendingChanges.set(path, kind);
+        }
+      }
+      throw err;
+    }
+
+    // Lane 1 (Fast Lane): Always push small notes & deletes first so notes are never blocked
+    if (fastEntries.length > 0) {
+      try {
+        await this.flushFastBatch(fastEntries);
+      } catch (err) {
+        for (const bulk of bulkEntries) {
+          if (!this.pendingChanges.has(bulk.path)) {
+            this.pendingChanges.set(bulk.path, bulk.kind);
+          }
+        }
+        throw err;
+      }
+    }
+
+    // Lane 2 (Bulk Lane): Stream large files one by one with independent commits & fast-lane preemption
+    if (bulkEntries.length > 0) {
+      bulkEntries.sort((a, b) => a.size - b.size);
+      await this.flushBulkFiles(bulkEntries);
+    }
+  }
+
+  /**
+   * Checks if new small-note edits or deletes arrived while a large file is transferring,
+   * and immediately flushes them so daily writing is never head-of-line blocked.
+   */
+  private async preemptFastPendingChanges(): Promise<void> {
+    if (this.paused || this.pendingChanges.size === 0) return;
+    if (this.preemptionPromise) {
+      await this.preemptionPromise;
+      return;
+    }
+
+    const run = (async () => {
+      const fastEntries: Array<[string, LocalChangeKind]> = [];
+      for (const [path, kind] of Array.from(this.pendingChanges.entries())) {
+        if (!this.canSyncPath(path)) {
+          this.pendingChanges.delete(path);
+          continue;
+        }
+        if (kind === "delete") {
+          this.pendingChanges.delete(path);
+          fastEntries.push([path, kind]);
+          continue;
+        }
+        const exists = await this.vaultIO.exists(path);
+        if (!exists) {
+          this.pendingChanges.delete(path);
+          fastEntries.push([path, kind]);
+          continue;
+        }
+        const st = await this.vaultIO.stat(path);
+        if (st && st.size <= LARGE_FILE_CHUNK_THRESHOLD_BYTES) {
+          this.pendingChanges.delete(path);
+          fastEntries.push([path, kind]);
+        }
+      }
+      if (fastEntries.length > 0) {
+        await this.flushFastBatch(fastEntries, true);
+      }
+    })();
+
+    this.preemptionPromise = run;
+    try {
+      await run;
+    } finally {
+      this.preemptionPromise = null;
+    }
+  }
+
+  private async flushFastBatch(
+    snapshot: Array<[string, LocalChangeKind]>,
+    quietProgress = false
+  ): Promise<void> {
+    if (snapshot.length === 0) return;
+    const handledPaths = new Set<string>();
     const settings = this.getSettings();
     const vaultKey = this.getVaultKey();
     const threshold = this.getLocalSizeThresholdBytes();
@@ -592,213 +805,551 @@ export class SyncEngine {
     const prepared: PreparedUpload[] = [];
     const allChunks = new Map<string, Uint8Array>();
 
-    for (const [path, kind] of snapshot) {
-      if (!this.canSyncPath(path)) continue;
+    try {
+      for (const [path, kind] of snapshot) {
+        if (!this.canSyncPath(path)) {
+          handledPaths.add(path);
+          continue;
+        }
 
-      if (kind === "delete") {
-        // Double-check skippedPaths guard: NEVER emit remote soft-delete for skipped attachments
-        if (this.state.skippedPaths[path]) continue;
-        const existing = this.state.files[path];
-        if (!existing || existing.deleted) continue;
+        if (kind === "delete") {
+          // Double-check skippedPaths guard: NEVER emit remote soft-delete for skipped attachments
+          if (this.state.skippedPaths[path]) {
+            handledPaths.add(path);
+            continue;
+          }
+          const existing = this.state.files[path];
+          if (!existing || existing.deleted) {
+            handledPaths.add(path);
+            continue;
+          }
+
+          const encMeta = await encryptMetadata(vaultKey, {
+            path,
+            mtime: this.now(),
+            size: 0,
+            deleted: true,
+            deviceId: settings.deviceId,
+          });
+
+          prepared.push({
+            path,
+            pathId: existing.pathId,
+            baseRev: existing.rev,
+            deleted: true,
+            size: 0,
+            mtime: this.now(),
+            isText: existing.isText,
+            encMeta,
+            chunkHashes: [],
+            encryptedChunks: new Map(),
+          });
+          continue;
+        }
+
+        // create or modify
+        const exists = await this.vaultIO.exists(path);
+        if (!exists) {
+          handledPaths.add(path);
+          if (
+            !this.state.skippedPaths[path] &&
+            this.state.files[path] &&
+            !this.state.files[path].deleted
+          ) {
+            this.pendingChanges.set(path, "delete");
+          }
+          continue;
+        }
+
+        const st = await this.vaultIO.stat(path);
+        const plainBytes = await this.vaultIO.readBinary(path);
+        const size = plainBytes.byteLength;
+
+        if (size > threshold) {
+          this.state.skippedPaths[path] = {
+            path,
+            size,
+            reason: "oversize_local",
+            skippedAt: this.now(),
+          };
+          handledPaths.add(path);
+          continue;
+        }
+
+        if (this.state.skippedPaths[path]) {
+          delete this.state.skippedPaths[path];
+        }
+
+        const mtime = st?.mtime ?? this.now();
+        const pathId = await derivePathId(vaultKey, path);
+        const chunkSize = selectChunkSizeForFile(size);
+        const encrypted = await encryptFileToChunks(vaultKey, plainBytes, chunkSize);
+
+        const chunkMap = new Map<string, Uint8Array>();
+        for (const ch of encrypted.chunks) {
+          chunkMap.set(ch.hash, ch.data);
+          allChunks.set(ch.hash, ch.data);
+        }
 
         const encMeta = await encryptMetadata(vaultKey, {
           path,
-          mtime: this.now(),
-          size: 0,
-          deleted: true,
+          mtime,
+          size,
+          deleted: false,
           deviceId: settings.deviceId,
         });
 
         prepared.push({
           path,
-          pathId: existing.pathId,
-          baseRev: existing.rev,
-          deleted: true,
-          size: 0,
-          mtime: this.now(),
-          isText: existing.isText,
-          encMeta,
-          chunkHashes: [],
-          encryptedChunks: new Map(),
-        });
-        continue;
-      }
-
-      // create or modify
-      const exists = await this.vaultIO.exists(path);
-      if (!exists) {
-        // File vanished before flush; treat as delete only if tracked and not skipped
-        if (!this.state.skippedPaths[path] && this.state.files[path] && !this.state.files[path].deleted) {
-          this.pendingChanges.set(path, "delete");
-        }
-        continue;
-      }
-
-      const st = await this.vaultIO.stat(path);
-      const plainBytes = await this.vaultIO.readBinary(path);
-      const size = plainBytes.byteLength;
-
-      if (size > threshold) {
-        this.state.skippedPaths[path] = {
-          path,
+          pathId,
+          baseRev: this.state.files[path]?.rev ?? 0,
+          deleted: false,
           size,
-          reason: "oversize_local",
-          skippedAt: this.now(),
+          mtime,
+          isText: isTextFilePath(path),
+          plainBytes,
+          encMeta,
+          chunkHashes: encrypted.chunkHashes,
+          encryptedChunks: chunkMap,
+        });
+      }
+
+      if (prepared.length === 0) return;
+
+      // 1. Batch chunk dedup check before uploading any chunk
+      const uniqueHashes = Array.from(allChunks.keys());
+      const readyChunkHashes = new Set<string>();
+      let missingHashes: string[] = [];
+      if (uniqueHashes.length > 0) {
+        const existsResp = await this.withChunkRetry(() =>
+          this.api.checkChunksExists(uniqueHashes)
+        );
+        for (const h of existsResp.existing) {
+          readyChunkHashes.add(h);
+        }
+        missingHashes = uniqueHashes.filter((h) => !readyChunkHashes.has(h));
+      }
+
+      // 2. Upload ONLY missing chunks with exact ready-file progress (zero estimation)
+      if (missingHashes.length > 0) {
+        let completedChunks = 0;
+        let transferredBytes = 0;
+        const totalChunks = missingHashes.length;
+        const totalFiles = prepared.length;
+        const totalBytes = missingHashes.reduce(
+          (sum, h) => sum + (allChunks.get(h)?.byteLength ?? 0),
+          0
+        );
+        const startedAt = this.now();
+        const isLargeTransfer = totalBytes >= LARGE_TRANSFER_UI_BYTES_THRESHOLD;
+
+        const countReadyFiles = (): number => {
+          let count = 0;
+          for (const p of prepared) {
+            if (p.chunkHashes.every((h) => readyChunkHashes.has(h))) {
+              count++;
+            }
+          }
+          return count;
         };
-        continue;
-      }
 
-      // Clear prior oversize skip marker if file shrunk under threshold
-      if (this.state.skippedPaths[path]) {
-        delete this.state.skippedPaths[path];
-      }
+        if (!quietProgress) {
+          this.setStatus({
+            phase: "syncing",
+            conflictCount: this.state.conflicts.length,
+            progress: {
+              direction: "upload",
+              stage: "uploading",
+              currentFile: prepared.length === 1 ? prepared[0].path : undefined,
+              completedChunks: 0,
+              totalChunks,
+              completedFiles: countReadyFiles(),
+              totalFiles,
+              transferredBytes: 0,
+              totalBytes,
+              isLargeTransfer,
+              startedAt,
+            },
+          });
+        }
 
-      const mtime = st?.mtime ?? this.now();
-      const pathId = await derivePathId(vaultKey, path);
-      const encrypted = await encryptFileToChunks(vaultKey, plainBytes, CHUNK_SIZE);
-
-      const chunkMap = new Map<string, Uint8Array>();
-      for (const ch of encrypted.chunks) {
-        chunkMap.set(ch.hash, ch.data);
-        allChunks.set(ch.hash, ch.data);
-      }
-
-      const encMeta = await encryptMetadata(vaultKey, {
-        path,
-        mtime,
-        size,
-        deleted: false,
-        deviceId: settings.deviceId,
-      });
-
-      prepared.push({
-        path,
-        pathId,
-        baseRev: this.state.files[path]?.rev ?? 0,
-        deleted: false,
-        size,
-        mtime,
-        isText: isTextFilePath(path),
-        plainBytes,
-        encMeta,
-        chunkHashes: encrypted.chunkHashes,
-        encryptedChunks: chunkMap,
-      });
-    }
-
-    if (prepared.length === 0) return;
-
-    // 1. Batch chunk dedup check before uploading any 512KB chunk
-    const uniqueHashes = Array.from(allChunks.keys());
-    const readyChunkHashes = new Set<string>();
-    let missingHashes: string[] = [];
-    if (uniqueHashes.length > 0) {
-      const existsResp = await this.api.checkChunksExists(uniqueHashes);
-      for (const h of existsResp.existing) {
-        readyChunkHashes.add(h);
-      }
-      missingHashes = uniqueHashes.filter((h) => !readyChunkHashes.has(h));
-    }
-
-    // 2. Upload ONLY missing chunks with real chunk & exact ready-file progress (zero estimation)
-    if (missingHashes.length > 0) {
-      let completedChunks = 0;
-      const totalChunks = missingHashes.length;
-      const totalFiles = prepared.length;
-      const countReadyFiles = (): number => {
-        let count = 0;
-        for (const p of prepared) {
-          if (p.chunkHashes.every((h) => readyChunkHashes.has(h))) {
-            count++;
+        for (const hash of missingHashes) {
+          const data = allChunks.get(hash)!;
+          const uploadResp = await this.withChunkRetry(() => this.api.uploadChunk(hash, data));
+          this.state.usedBytes = uploadResp.usedBytes;
+          this.state.quotaBytes = uploadResp.quotaBytes;
+          readyChunkHashes.add(hash);
+          completedChunks++;
+          transferredBytes += data.byteLength;
+          if (!quietProgress) {
+            this.setStatus({
+              phase: "syncing",
+              conflictCount: this.state.conflicts.length,
+              progress: {
+                direction: "upload",
+                stage: "uploading",
+                currentFile: prepared.length === 1 ? prepared[0].path : undefined,
+                completedChunks,
+                totalChunks,
+                completedFiles: countReadyFiles(),
+                totalFiles,
+                transferredBytes,
+                totalBytes,
+                bytesPerSecond: this.computeSpeedBps(transferredBytes, startedAt),
+                isLargeTransfer,
+                startedAt,
+              },
+            });
           }
         }
-        return count;
-      };
+      }
 
-      this.setStatus({
-        phase: "syncing",
-        conflictCount: this.state.conflicts.length,
-        progress: {
-          direction: "upload",
-          completedChunks: 0,
-          totalChunks,
-          completedFiles: countReadyFiles(),
-          totalFiles,
-        },
+      // 3. Submit batch with optimistic lock baseRev
+      const batchItems: VaultBatchItem[] = prepared.map((p) => ({
+        pathId: p.pathId,
+        baseRev: p.baseRev,
+        encMeta: p.encMeta,
+        chunkHashes: p.chunkHashes,
+        size: p.size,
+        deleted: p.deleted,
+      }));
+
+      const batchResp = await this.api.commitBatch({
+        deviceId: settings.deviceId,
+        items: batchItems,
       });
 
-      for (const hash of missingHashes) {
-        const data = allChunks.get(hash)!;
-        const uploadResp = await this.api.uploadChunk(hash, data);
-        this.state.usedBytes = uploadResp.usedBytes;
-        this.state.quotaBytes = uploadResp.quotaBytes;
-        readyChunkHashes.add(hash);
-        completedChunks++;
-        this.setStatus({
-          phase: "syncing",
-          conflictCount: this.state.conflicts.length,
-          progress: {
-            direction: "upload",
-            completedChunks,
-            totalChunks,
-            completedFiles: countReadyFiles(),
-            totalFiles,
-          },
-        });
+      this.state.usedBytes = batchResp.usedBytes;
+      this.state.quotaBytes = batchResp.quotaBytes;
+
+      const preparedByPathId = new Map<string, PreparedUpload>();
+      for (const p of prepared) {
+        preparedByPathId.set(p.pathId, p);
       }
-    }
 
-    // 3. Submit batch with optimistic lock baseRev
-    const batchItems: VaultBatchItem[] = prepared.map((p) => ({
-      pathId: p.pathId,
-      baseRev: p.baseRev,
-      encMeta: p.encMeta,
-      chunkHashes: p.chunkHashes,
-      size: p.size,
-      deleted: p.deleted,
-    }));
+      for (const acc of batchResp.accepted) {
+        const item = preparedByPathId.get(acc.pathId);
+        if (!item) continue;
 
-    const batchResp = await this.api.commitBatch({
-      deviceId: settings.deviceId,
-      items: batchItems,
-    });
+        this.state.files[item.path] = {
+          path: item.path,
+          pathId: item.pathId,
+          rev: acc.rev,
+          chunkHashes: item.chunkHashes,
+          size: item.size,
+          mtime: item.mtime,
+          deleted: item.deleted,
+          isText: item.isText,
+        };
+        handledPaths.add(item.path);
 
-    this.state.usedBytes = batchResp.usedBytes;
-    this.state.quotaBytes = batchResp.quotaBytes;
-
-    const preparedByPathId = new Map<string, PreparedUpload>();
-    for (const p of prepared) {
-      preparedByPathId.set(p.pathId, p);
-    }
-
-    // Record accepted items
-    for (const acc of batchResp.accepted) {
-      const item = preparedByPathId.get(acc.pathId);
-      if (!item) continue;
-
-      this.state.files[item.path] = {
-        path: item.path,
-        pathId: item.pathId,
-        rev: acc.rev,
-        chunkHashes: item.chunkHashes,
-        size: item.size,
-        mtime: item.mtime,
-        deleted: item.deleted,
-        isText: item.isText,
-      };
-
-      if (item.deleted) {
-        delete this.state.baseSnapshots[item.path];
-      } else if (item.isText && item.plainBytes && item.plainBytes.byteLength <= MAX_BASE_SNAPSHOT_BYTES) {
-        this.state.baseSnapshots[item.path] = bytesToUtf8(item.plainBytes);
+        if (item.deleted) {
+          delete this.state.baseSnapshots[item.path];
+        } else if (
+          item.isText &&
+          item.plainBytes &&
+          item.plainBytes.byteLength <= MAX_BASE_SNAPSHOT_BYTES
+        ) {
+          this.state.baseSnapshots[item.path] = bytesToUtf8(item.plainBytes);
+        }
       }
-    }
 
-    // Resolve optimistic lock conflicts cleanly via 3-way merge or `.conflict-<device>.<ext>`
-    for (const conflict of batchResp.conflicts) {
-      const item = preparedByPathId.get(conflict.pathId);
-      if (!item) continue;
-      await this.resolveUploadConflict(item, conflict.serverRecord);
+      for (const conflict of batchResp.conflicts) {
+        const item = preparedByPathId.get(conflict.pathId);
+        if (!item) continue;
+        await this.resolveUploadConflict(item, conflict.serverRecord);
+        handledPaths.add(item.path);
+      }
+
+      await this.saveState();
+    } catch (err) {
+      for (const [path, kind] of snapshot) {
+        if (!handledPaths.has(path) && !this.pendingChanges.has(path)) {
+          this.pendingChanges.set(path, kind);
+        }
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Streams large files (> 2 MiB) one by one to keep memory bounded,
+   * uses gentle 2-way concurrency with per-chunk retries,
+   * commits & persists each file independently for natural resumability,
+   * and yields to newly edited small notes between chunks/files.
+   */
+  private async flushBulkFiles(
+    entries: Array<{ path: string; kind: LocalChangeKind; size: number }>
+  ): Promise<void> {
+    const settings = this.getSettings();
+    const vaultKey = this.getVaultKey();
+    const threshold = this.getLocalSizeThresholdBytes();
+    const totalFiles = entries.length;
+    const totalBytesAll = entries.reduce((sum, e) => sum + e.size, 0);
+    const startedAt = this.now();
+    let completedFiles = 0;
+    let completedBytesBeforeCurrentFile = 0;
+    let uploadedNetworkBytes = 0;
+
+    this.onBulkTransferChange?.(true);
+    try {
+      for (let fileIdx = 0; fileIdx < entries.length; fileIdx++) {
+        const entry = entries[fileIdx];
+        const path = entry.path;
+
+        try {
+          // Let any newly edited small notes sync immediately before starting next large file
+          await this.preemptFastPendingChanges();
+
+          if (!this.canSyncPath(path)) {
+            completedFiles++;
+            completedBytesBeforeCurrentFile += entry.size;
+            continue;
+          }
+
+          const exists = await this.vaultIO.exists(path);
+          if (!exists) {
+            if (
+              !this.state.skippedPaths[path] &&
+              this.state.files[path] &&
+              !this.state.files[path].deleted
+            ) {
+              this.pendingChanges.set(path, "delete");
+            }
+            completedFiles++;
+            completedBytesBeforeCurrentFile += entry.size;
+            continue;
+          }
+
+          const st = await this.vaultIO.stat(path);
+          const plainBytes = await this.vaultIO.readBinary(path);
+          const size = plainBytes.byteLength;
+
+          if (size > threshold) {
+            this.state.skippedPaths[path] = {
+              path,
+              size,
+              reason: "oversize_local",
+              skippedAt: this.now(),
+            };
+            completedFiles++;
+            completedBytesBeforeCurrentFile += entry.size;
+            continue;
+          }
+
+          if (this.state.skippedPaths[path]) {
+            delete this.state.skippedPaths[path];
+          }
+
+          const chunkSize = selectChunkSizeForFile(size);
+          const fileChunkCount = Math.max(1, Math.ceil(size / chunkSize));
+
+          // Phase 1: Stream-hash chunks without holding all ciphertext copies in memory
+          this.setStatus({
+            phase: "syncing",
+            conflictCount: this.state.conflicts.length,
+            progress: {
+              direction: "upload",
+              stage: "preparing",
+              currentFile: path,
+              completedChunks: 0,
+              totalChunks: fileChunkCount,
+              completedFiles,
+              totalFiles,
+              transferredBytes: completedBytesBeforeCurrentFile,
+              totalBytes: totalBytesAll,
+              bytesPerSecond: this.computeSpeedBps(uploadedNetworkBytes, startedAt),
+              isLargeTransfer: true,
+              startedAt,
+            },
+          });
+
+          interface ChunkSliceSpec {
+            offset: number;
+            end: number;
+            hash: string;
+            plainSize: number;
+          }
+
+          const slices: ChunkSliceSpec[] = [];
+          const chunkHashes: string[] = [];
+          for (let offset = 0; offset < size; offset += chunkSize) {
+            const end = Math.min(offset + chunkSize, size);
+            const enc = await encryptChunk(vaultKey, plainBytes.subarray(offset, end));
+            slices.push({ offset, end, hash: enc.hash, plainSize: end - offset });
+            chunkHashes.push(enc.hash);
+          }
+
+          // Phase 2: Chunk dedup check (previously uploaded chunks resume instantly with 0 traffic)
+          const uniqueHashes = Array.from(new Set(chunkHashes));
+          const existsResp = await this.withChunkRetry(() =>
+            this.api.checkChunksExists(uniqueHashes)
+          );
+          const readySet = new Set(existsResp.existing);
+
+          const missingSpecs: ChunkSliceSpec[] = [];
+          const seenMissing = new Set<string>();
+          let fileCompletedChunks = 0;
+          let fileCompletedBytes = 0;
+
+          for (const spec of slices) {
+            if (readySet.has(spec.hash)) {
+              fileCompletedChunks++;
+              fileCompletedBytes += spec.plainSize;
+            } else if (!seenMissing.has(spec.hash)) {
+              seenMissing.add(spec.hash);
+              missingSpecs.push(spec);
+            }
+          }
+
+          const emitUploadProgress = () => {
+            this.setStatus({
+              phase: "syncing",
+              conflictCount: this.state.conflicts.length,
+              progress: {
+                direction: "upload",
+                stage: "uploading",
+                currentFile: path,
+                completedChunks: fileCompletedChunks,
+                totalChunks: slices.length,
+                completedFiles,
+                totalFiles,
+                transferredBytes: Math.min(
+                  totalBytesAll,
+                  completedBytesBeforeCurrentFile + fileCompletedBytes
+                ),
+                totalBytes: totalBytesAll,
+                bytesPerSecond: this.computeSpeedBps(uploadedNetworkBytes, startedAt),
+                isLargeTransfer: true,
+                startedAt,
+              },
+            });
+          };
+
+          emitUploadProgress();
+
+          // Phase 3: Gentle bounded-concurrency upload (default 2 workers) with on-the-fly encryption
+          if (missingSpecs.length > 0) {
+            let nextIdx = 0;
+            let workerError: unknown = null;
+            const workerCount = Math.min(this.chunkConcurrency, missingSpecs.length);
+
+            const runWorker = async () => {
+              while (!workerError && !this.paused) {
+                if (this.pendingChanges.size > 0) {
+                  await this.preemptFastPendingChanges();
+                  emitUploadProgress();
+                }
+                const myIdx = nextIdx++;
+                if (myIdx >= missingSpecs.length) break;
+                const spec = missingSpecs[myIdx];
+                try {
+                  const enc = await encryptChunk(
+                    vaultKey,
+                    plainBytes.subarray(spec.offset, spec.end)
+                  );
+                  const uploadResp = await this.withChunkRetry(() =>
+                    this.api.uploadChunk(enc.hash, enc.data)
+                  );
+                  this.state.usedBytes = uploadResp.usedBytes;
+                  this.state.quotaBytes = uploadResp.quotaBytes;
+                  readySet.add(spec.hash);
+                  fileCompletedChunks++;
+                  fileCompletedBytes += spec.plainSize;
+                  uploadedNetworkBytes += enc.data.byteLength;
+                  emitUploadProgress();
+                } catch (err) {
+                  workerError = err;
+                  return;
+                }
+              }
+            };
+
+            await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+            if (workerError) {
+              throw workerError;
+            }
+          }
+
+          // Phase 4: Commit this large file independently & persist immediately
+          const mtime = st?.mtime ?? this.now();
+          const pathId = await derivePathId(vaultKey, path);
+          const encMeta = await encryptMetadata(vaultKey, {
+            path,
+            mtime,
+            size,
+            deleted: false,
+            deviceId: settings.deviceId,
+          });
+          const baseRev = this.state.files[path]?.rev ?? 0;
+
+          const batchResp = await this.withChunkRetry(() =>
+            this.api.commitBatch({
+              deviceId: settings.deviceId,
+              items: [
+                {
+                  pathId,
+                  baseRev,
+                  encMeta,
+                  chunkHashes,
+                  size,
+                  deleted: false,
+                },
+              ],
+            })
+          );
+
+          this.state.usedBytes = batchResp.usedBytes;
+          this.state.quotaBytes = batchResp.quotaBytes;
+
+          const accepted = batchResp.accepted.find((a) => a.pathId === pathId);
+          if (accepted) {
+            this.state.files[path] = {
+              path,
+              pathId,
+              rev: accepted.rev,
+              chunkHashes,
+              size,
+              mtime,
+              deleted: false,
+              isText: isTextFilePath(path),
+            };
+          } else if (batchResp.conflicts.length > 0) {
+            await this.resolveUploadConflict(
+              {
+                path,
+                pathId,
+                baseRev,
+                deleted: false,
+                size,
+                mtime,
+                isText: isTextFilePath(path),
+                plainBytes,
+                encMeta,
+                chunkHashes,
+                encryptedChunks: new Map(),
+              },
+              batchResp.conflicts[0].serverRecord
+            );
+          }
+
+          completedFiles++;
+          completedBytesBeforeCurrentFile += entry.size;
+          await this.saveState();
+          emitUploadProgress();
+        } catch (err) {
+          // Re-queue current and all remaining uncommitted large files cleanly
+          for (let rem = fileIdx; rem < entries.length; rem++) {
+            const r = entries[rem];
+            if (!this.pendingChanges.has(r.path)) {
+              this.pendingChanges.set(r.path, r.kind);
+            }
+          }
+          throw err;
+        }
+      }
+    } finally {
+      this.onBulkTransferChange?.(false);
     }
   }
 
@@ -946,14 +1497,17 @@ export class SyncEngine {
     const settings = this.getSettings();
     const vaultKey = this.getVaultKey();
     const pathId = await derivePathId(vaultKey, path);
-    const encrypted = await encryptFileToChunks(vaultKey, mergedBytes, CHUNK_SIZE);
+    const chunkSize = selectChunkSizeForFile(mergedBytes.byteLength);
+    const encrypted = await encryptFileToChunks(vaultKey, mergedBytes, chunkSize);
 
     if (encrypted.chunkHashes.length > 0) {
-      const existsResp = await this.api.checkChunksExists(encrypted.chunkHashes);
+      const existsResp = await this.withChunkRetry(() =>
+        this.api.checkChunksExists(encrypted.chunkHashes)
+      );
       const existingSet = new Set(existsResp.existing);
       for (const ch of encrypted.chunks) {
         if (!existingSet.has(ch.hash)) {
-          const uploadResp = await this.api.uploadChunk(ch.hash, ch.data);
+          const uploadResp = await this.withChunkRetry(() => this.api.uploadChunk(ch.hash, ch.data));
           this.state.usedBytes = uploadResp.usedBytes;
           this.state.quotaBytes = uploadResp.quotaBytes;
         }
@@ -1056,8 +1610,8 @@ export class SyncEngine {
       path: string;
     }
 
-    const eligible: DecodedChange[] = [];
-    let totalChunksToDownload = 0;
+    const fastPulls: DecodedChange[] = [];
+    const bulkPulls: DecodedChange[] = [];
 
     for (const record of resp.changes) {
       let meta: FileMetadata;
@@ -1087,50 +1641,93 @@ export class SyncEngine {
         continue;
       }
 
-      eligible.push({ record, meta, path });
-      if (!record.deleted) {
-        totalChunksToDownload += record.chunkHashes.length;
+      if (!record.deleted && meta.size > LARGE_FILE_CHUNK_THRESHOLD_BYTES) {
+        bulkPulls.push({ record, meta, path });
+      } else {
+        fastPulls.push({ record, meta, path });
       }
     }
 
+    bulkPulls.sort((a, b) => a.meta.size - b.meta.size);
+    const ordered = [...fastPulls, ...bulkPulls];
+    const totalChunksToDownload = ordered.reduce(
+      (sum, item) => sum + (item.record.deleted ? 0 : item.record.chunkHashes.length),
+      0
+    );
+    const totalBytesToDownload = ordered.reduce(
+      (sum, item) => sum + (item.record.deleted ? 0 : item.meta.size),
+      0
+    );
+    const isLargeTransfer =
+      bulkPulls.length > 0 || totalBytesToDownload >= LARGE_TRANSFER_UI_BYTES_THRESHOLD;
+    const startedAt = this.now();
+
     let completedChunks = 0;
     let completedFiles = 0;
-    const totalFiles = eligible.length;
+    let transferredBytes = 0;
+    let currentFile: string | undefined;
+    const totalFiles = ordered.length;
 
-    const onChunkDownloaded = () => {
-      completedChunks++;
-      if (totalChunksToDownload > 0) {
-        this.setStatus({
-          phase: "syncing",
-          conflictCount: this.state.conflicts.length,
-          progress: {
-            direction: "download",
-            completedChunks,
-            totalChunks: totalChunksToDownload,
-            completedFiles,
-            totalFiles,
-          },
-        });
-      }
-    };
-
-    if (totalChunksToDownload > 0) {
+    const emitDownloadProgress = () => {
+      if (totalChunksToDownload <= 0) return;
       this.setStatus({
         phase: "syncing",
         conflictCount: this.state.conflicts.length,
         progress: {
           direction: "download",
-          completedChunks: 0,
+          stage: "downloading",
+          currentFile,
+          completedChunks,
           totalChunks: totalChunksToDownload,
-          completedFiles: 0,
+          completedFiles,
           totalFiles,
+          transferredBytes: Math.min(totalBytesToDownload, transferredBytes),
+          totalBytes: totalBytesToDownload,
+          bytesPerSecond: this.computeSpeedBps(transferredBytes, startedAt),
+          isLargeTransfer,
+          startedAt,
         },
       });
+    };
+
+    const onChunkDownloaded = (chunkPlainBytes: number) => {
+      completedChunks++;
+      transferredBytes += chunkPlainBytes;
+      emitDownloadProgress();
+    };
+
+    if (totalChunksToDownload > 0) {
+      currentFile = ordered[0]?.path;
+      emitDownloadProgress();
     }
 
-    for (const item of eligible) {
+    // Lane 1 (Fast Pulls): Apply all small notes & deletes first so notes arrive immediately
+    for (const item of fastPulls) {
+      currentFile = item.path;
       await this.applyRemoteRecord(item.record, item.meta, onChunkDownloaded);
       completedFiles++;
+      emitDownloadProgress();
+    }
+    if (fastPulls.length > 0 && bulkPulls.length > 0) {
+      await this.saveState();
+    }
+
+    // Lane 2 (Bulk Pulls): Stream large attachments sequentially with per-file persistence
+    if (bulkPulls.length > 0) {
+      this.onBulkTransferChange?.(true);
+      try {
+        for (const item of bulkPulls) {
+          await this.preemptFastPendingChanges();
+          currentFile = item.path;
+          emitDownloadProgress();
+          await this.applyRemoteRecord(item.record, item.meta, onChunkDownloaded);
+          completedFiles++;
+          await this.saveState();
+          emitDownloadProgress();
+        }
+      } finally {
+        this.onBulkTransferChange?.(false);
+      }
     }
 
     this.state.lastRev = Math.max(this.state.lastRev, resp.currentRev);
@@ -1139,7 +1736,7 @@ export class SyncEngine {
   private async applyRemoteRecord(
     record: VaultFileRecord,
     preDecodedMeta?: FileMetadata,
-    onChunkDownloaded?: () => void
+    onChunkDownloaded?: (chunkPlainBytes: number) => void
   ): Promise<void> {
     const vaultKey = this.getVaultKey();
     const settings = this.getSettings();
@@ -1281,19 +1878,54 @@ export class SyncEngine {
 
   private async downloadAndDecryptFile(
     chunkHashes: string[],
-    onChunkDownloaded?: () => void
+    onChunkDownloaded?: (chunkPlainBytes: number) => void
   ): Promise<Uint8Array> {
     if (chunkHashes.length === 0) {
       return new Uint8Array(0);
     }
     const vaultKey = this.getVaultKey();
-    const encryptedItems: Array<{ data: Uint8Array; hash: string }> = [];
-    for (const hash of chunkHashes) {
-      const data = await this.api.downloadChunk(hash);
-      encryptedItems.push({ data, hash });
-      onChunkDownloaded?.();
+    const decryptedParts: Array<Uint8Array | undefined> = new Array(chunkHashes.length);
+    const workerCount = Math.min(this.chunkConcurrency, chunkHashes.length);
+    let nextIdx = 0;
+    let workerError: unknown = null;
+
+    const runWorker = async () => {
+      while (!workerError && !this.paused) {
+        const idx = nextIdx++;
+        if (idx >= chunkHashes.length) break;
+        const hash = chunkHashes[idx];
+        try {
+          // Immediately decrypt each downloaded chunk and drop ciphertext reference to minimize peak memory
+          const encrypted = await this.withChunkRetry(() => this.api.downloadChunk(hash));
+          const plain = await decryptChunk(vaultKey, encrypted, hash);
+          decryptedParts[idx] = plain;
+          onChunkDownloaded?.(plain.byteLength);
+        } catch (err) {
+          workerError = err;
+          return;
+        }
+      }
+    };
+
+    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+    if (workerError) {
+      throw workerError;
     }
-    return decryptChunksToFile(vaultKey, encryptedItems);
+
+    let totalLen = 0;
+    for (let i = 0; i < decryptedParts.length; i++) {
+      totalLen += decryptedParts[i]?.byteLength ?? 0;
+    }
+    const output = new Uint8Array(totalLen);
+    let offset = 0;
+    for (let i = 0; i < decryptedParts.length; i++) {
+      const part = decryptedParts[i];
+      if (!part) continue;
+      output.set(part, offset);
+      offset += part.byteLength;
+      decryptedParts[i] = undefined;
+    }
+    return output;
   }
 
   // ---- On-demand File History & Restore ----

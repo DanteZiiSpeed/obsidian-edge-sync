@@ -22,6 +22,13 @@ import {
   type VersionInfoResponse,
 } from '@edge-sync/protocol';
 import { describe, expect, it } from 'vitest';
+import { hashSessionToken } from '../src/crypto';
+import {
+  ADMIN_SESSION_TTL_MS,
+  DEVICE_SESSION_TTL_MS,
+  SESSION_SLIDING_RENEW_INTERVAL_MS,
+  SESSION_TTL_MS,
+} from '../src/types';
 import { getVersionInfo, resetVersionCacheForTests } from '../src/version';
 import { createTestServer } from './do-harness';
 
@@ -430,7 +437,7 @@ describe('AuthDO & Admin & Pairing & Web UI', () => {
     ).json()) as BootstrapResponse;
 
     const FIVE_GB = 5 * 1024 * 1024 * 1024;
-    const HUNDRED_MB = 100 * 1024 * 1024;
+    const TWO_HUNDRED_MB = 200 * 1024 * 1024;
 
     // Invite creation boundary rejections
     const invTooBigQuota = await srv.fetch('/api/admin/invites', {
@@ -443,7 +450,7 @@ describe('AuthDO & Admin & Pairing & Web UI', () => {
     const invTooBigFile = await srv.fetch('/api/admin/invites', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${boot.token}` },
-      body: JSON.stringify({ quotaBytes: 1024 * 1024 * 1024, maxFileBytes: HUNDRED_MB + 1 }),
+      body: JSON.stringify({ quotaBytes: 1024 * 1024 * 1024, maxFileBytes: TWO_HUNDRED_MB + 1 }),
     });
     expect(invTooBigFile.status).toBe(400);
 
@@ -454,16 +461,16 @@ describe('AuthDO & Admin & Pairing & Web UI', () => {
     });
     expect(invFileExceedsQuota.status).toBe(400);
 
-    // Valid invite & register friend
+    // Valid invite & register friend (up to 200 MB max single file)
     const inv = (await (
       await srv.fetch('/api/admin/invites', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${boot.token}` },
-        body: JSON.stringify({ quotaBytes: FIVE_GB, maxFileBytes: HUNDRED_MB }),
+        body: JSON.stringify({ quotaBytes: FIVE_GB, maxFileBytes: TWO_HUNDRED_MB }),
       })
     ).json()) as AdminCreateInviteResponse;
     expect(inv.invite.quotaBytes).toBe(FIVE_GB);
-    expect(inv.invite.maxFileBytes).toBe(HUNDRED_MB);
+    expect(inv.invite.maxFileBytes).toBe(TWO_HUNDRED_MB);
 
     const bobCreds = await makeUserCredentials('bob', 'BobPass!1234');
     const bob = (await (
@@ -488,12 +495,12 @@ describe('AuthDO & Admin & Pairing & Web UI', () => {
     });
     expect(qOver5G.status).toBe(400);
 
-    const qOver100M = await srv.fetch(`/api/admin/users/${bob.user.userId}/quota`, {
+    const qOver200M = await srv.fetch(`/api/admin/users/${bob.user.userId}/quota`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${boot.token}` },
-      body: JSON.stringify({ quotaBytes: 1024 * 1024 * 1024, maxFileBytes: HUNDRED_MB + 1 }),
+      body: JSON.stringify({ quotaBytes: 1024 * 1024 * 1024, maxFileBytes: TWO_HUNDRED_MB + 1 }),
     });
-    expect(qOver100M.status).toBe(400);
+    expect(qOver200M.status).toBe(400);
 
     const qFileGtQuota = await srv.fetch(`/api/admin/users/${bob.user.userId}/quota`, {
       method: 'PATCH',
@@ -1107,5 +1114,249 @@ describe('AuthDO & Admin & Pairing & Web UI', () => {
     });
     expect(friendEntry.status).toBe(200);
     expect(await friendEntry.text()).toContain('id="login-username" value="alice"');
+  });
+
+  it('issues 180-day sliding device sessions for admin pairing/login, migrates legacy 24h device rows, and preserves admin cookie on Bearer logout', async () => {
+    const srv = createTestServer();
+    const adminCreds = await makeUserCredentials('owner', 'OwnerMaster!999');
+
+    const bootRes = await srv.fetch('/api/bootstrap', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'owner',
+        authSecret: adminCreds.authSecret,
+        salt: adminCreds.salt,
+        keyCheck: adminCreds.keyCheck,
+      }),
+    });
+    expect(bootRes.status).toBe(201);
+    const boot = (await bootRes.json()) as BootstrapResponse;
+    expect(bootRes.headers.get('Set-Cookie')).toContain('Max-Age=2592000');
+
+    // 1. Admin device pairing MUST issue a 180-day device session (NOT 24h admin web TTL!)
+    const pairCreateRes = await srv.fetch('/api/pairing/create', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${boot.token}` },
+      body: JSON.stringify({ deviceName: 'Admin Web' }),
+    });
+    const pairCreate = (await pairCreateRes.json()) as CreatePairingResponse;
+    const exRes = await srv.fetch('/api/pairing/exchange', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pairingCode: pairCreate.pairingCode, deviceName: 'iPhone-Obsidian' }),
+    });
+    expect(exRes.status).toBe(200);
+    const exData = (await exRes.json()) as ExchangePairingResponse;
+
+    const exHash = await hashSessionToken(exData.token);
+    const [exRow] = srv.authState.sqlStorage
+      .exec<{ session_kind: string; ttl_ms: number; expires_at: number; created_at: number }>(
+        'SELECT session_kind, ttl_ms, expires_at, created_at FROM sessions WHERE token_hash = ?',
+        exHash,
+      )
+      .toArray();
+    expect(exRow.session_kind).toBe('device');
+    expect(Number(exRow.ttl_ms)).toBe(DEVICE_SESSION_TTL_MS);
+    expect(Number(exRow.expires_at) - Number(exRow.created_at)).toBe(DEVICE_SESSION_TTL_MS);
+
+    // 2. Simulate >24h elapsed (e.g. 48h later -> remaining TTL < 180d - 24h): sliding renewal extends expires_at
+    const agedExpiresAt = Date.now() + DEVICE_SESSION_TTL_MS - SESSION_SLIDING_RENEW_INTERVAL_MS * 2;
+    srv.authState.sqlStorage.exec(
+      'UPDATE sessions SET expires_at = ? WHERE token_hash = ?',
+      agedExpiresAt,
+      exHash,
+    );
+    const quotaAfter48h = await srv.fetch('/api/vault/quota', {
+      headers: { Authorization: `Bearer ${exData.token}` },
+    });
+    expect(quotaAfter48h.status).toBe(200);
+    const [renewedRow] = srv.authState.sqlStorage
+      .exec<{ expires_at: number }>('SELECT expires_at FROM sessions WHERE token_hash = ?', exHash)
+      .toArray();
+    expect(Number(renewedRow.expires_at)).toBeGreaterThan(agedExpiresAt + SESSION_SLIDING_RENEW_INTERVAL_MS);
+
+    // 3. Explicit device login via /api/auth/login gives admin 180d session and emits NO admin cookie
+    const devLoginRes = await srv.fetch('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'owner',
+        authSecret: adminCreds.authSecret,
+        deviceName: 'desktop-mac',
+        sessionKind: 'device',
+      }),
+    });
+    expect(devLoginRes.status).toBe(200);
+    expect(devLoginRes.headers.get('Set-Cookie')).toBeNull();
+    const devLoginData = (await devLoginRes.json()) as LoginResponse;
+    const devLoginHash = await hashSessionToken(devLoginData.token);
+    const [devLoginRow] = srv.authState.sqlStorage
+      .exec<{ session_kind: string; ttl_ms: number }>(
+        'SELECT session_kind, ttl_ms FROM sessions WHERE token_hash = ?',
+        devLoginHash,
+      )
+      .toArray();
+    expect(devLoginRow.session_kind).toBe('device');
+    expect(Number(devLoginRow.ttl_ms)).toBe(DEVICE_SESSION_TTL_MS);
+
+    // 4. Legacy plugin login (no sessionKind, no rememberMe, with deviceName) also gets 180d device session
+    const legacyLoginRes = await srv.fetch('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'owner',
+        authSecret: adminCreds.authSecret,
+        deviceName: 'mobile-old-plugin',
+      }),
+    });
+    expect(legacyLoginRes.status).toBe(200);
+    const legacyLoginData = (await legacyLoginRes.json()) as LoginResponse;
+    const legacyHash = await hashSessionToken(legacyLoginData.token);
+    const [legacyRow] = srv.authState.sqlStorage
+      .exec<{ session_kind: string; ttl_ms: number }>(
+        'SELECT session_kind, ttl_ms FROM sessions WHERE token_hash = ?',
+        legacyHash,
+      )
+      .toArray();
+    expect(legacyRow.session_kind).toBe('device');
+    expect(Number(legacyRow.ttl_ms)).toBe(DEVICE_SESSION_TTL_MS);
+
+    // 5. Remembered 30d web admin cookie renews Set-Cookie on /admin after >24h
+    const webLoginRes = await srv.fetch('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        username: 'owner',
+        authSecret: adminCreds.authSecret,
+        deviceName: 'Web Portal',
+        rememberMe: true,
+      }),
+    });
+    const webLogin = (await webLoginRes.json()) as LoginResponse;
+    const webCookiePair = (webLoginRes.headers.get('Set-Cookie') ?? '').split(';')[0];
+    const webHash = await hashSessionToken(webLogin.token);
+    srv.authState.sqlStorage.exec(
+      'UPDATE sessions SET expires_at = ? WHERE token_hash = ?',
+      Date.now() + SESSION_TTL_MS - SESSION_SLIDING_RENEW_INTERVAL_MS * 2,
+      webHash,
+    );
+    const adminPageRes = await srv.fetch('/admin', {
+      headers: { Cookie: webCookiePair },
+    });
+    expect(adminPageRes.status).toBe(200);
+    expect(adminPageRes.headers.get('Set-Cookie')).toContain('edge_sync_admin=');
+    expect(adminPageRes.headers.get('Set-Cookie')).toContain('Max-Age=2592000');
+
+    // 6. Bearer logout of a separate temporary token MUST NOT clear the browser's edge_sync_admin cookie
+    const bearerLogoutRes = await srv.fetch('/api/auth/logout', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${devLoginData.token}`,
+        Cookie: webCookiePair,
+      },
+    });
+    expect(bearerLogoutRes.status).toBe(200);
+    expect(bearerLogoutRes.headers.get('Set-Cookie')).toBeNull();
+    // Browser admin cookie still works!
+    const stillAuthed = await srv.fetch('/api/admin/users', {
+      headers: { Cookie: webCookiePair },
+    });
+    expect(stillAuthed.status).toBe(200);
+  });
+
+  it('migrates legacy sessions table without session_kind/ttl_ms and upgrades active legacy 24h device tokens on verify', async () => {
+    const srv = createTestServer();
+    const now = Date.now();
+    // Seed a legacy schema BEFORE AuthDO initializes
+    srv.authState.sqlStorage.exec(`
+      CREATE TABLE users (
+        id TEXT PRIMARY KEY,
+        username TEXT NOT NULL UNIQUE,
+        vault_id TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'user',
+        auth_mode TEXT NOT NULL DEFAULT 'auth_secret',
+        auth_hash TEXT NOT NULL,
+        auth_salt TEXT NOT NULL,
+        kdf_salt TEXT NOT NULL,
+        key_check TEXT NOT NULL,
+        wrapped_vault_key TEXT,
+        recovery_wrapped_vault_key TEXT,
+        quota_bytes INTEGER NOT NULL,
+        max_file_bytes INTEGER NOT NULL,
+        used_bytes INTEGER NOT NULL DEFAULT 0,
+        last_active_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active'
+      )
+    `);
+    srv.authState.sqlStorage.exec(`
+      CREATE TABLE sessions (
+        token_hash TEXT PRIMARY KEY,
+        role TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        vault_id TEXT NOT NULL,
+        username TEXT NOT NULL,
+        device_id TEXT NOT NULL,
+        device_name TEXT,
+        expires_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+      )
+    `);
+    srv.authState.sqlStorage.exec(
+      `INSERT INTO users (id, username, vault_id, role, auth_mode, auth_hash, auth_salt, kdf_salt, key_check, quota_bytes, max_file_bytes, used_bytes, last_active_at, created_at, status)
+       VALUES ('usr_1', 'owner', 'vlt_1', 'admin', 'auth_secret', 'h', 's', 'ks', 'kc', 1073741824, 20971520, 0, ?, ?, 'active')`,
+      now,
+      now,
+    );
+
+    const legacyDeviceToken = 'legacy-paired-device-token';
+    const legacyDeviceHash = await hashSessionToken(legacyDeviceToken);
+    const legacyWebToken = 'legacy-short-web-token';
+    const legacyWebHash = await hashSessionToken(legacyWebToken);
+
+    // Both had the old 24h TTL
+    srv.authState.sqlStorage.exec(
+      `INSERT INTO sessions (token_hash, role, user_id, vault_id, username, device_id, device_name, expires_at, created_at)
+       VALUES (?, 'admin', 'usr_1', 'vlt_1', 'owner', 'dev_pair', 'Paired Device', ?, ?)`,
+      legacyDeviceHash,
+      now + ADMIN_SESSION_TTL_MS,
+      now,
+    );
+    srv.authState.sqlStorage.exec(
+      `INSERT INTO sessions (token_hash, role, user_id, vault_id, username, device_id, device_name, expires_at, created_at)
+       VALUES (?, 'admin', 'usr_1', 'vlt_1', 'owner', 'dev_web', 'Web Portal', ?, ?)`,
+      legacyWebHash,
+      now + ADMIN_SESSION_TTL_MS,
+      now,
+    );
+
+    // Active legacy paired device verifies -> migrated to 'device' and auto-upgraded to 180d!
+    const devRes = await srv.fetch('/api/vault/quota', {
+      headers: { Authorization: `Bearer ${legacyDeviceToken}` },
+    });
+    expect(devRes.status).toBe(200);
+    const [migratedDev] = srv.authState.sqlStorage
+      .exec<{ session_kind: string; expires_at: number }>(
+        'SELECT session_kind, expires_at FROM sessions WHERE token_hash = ?',
+        legacyDeviceHash,
+      )
+      .toArray();
+    expect(migratedDev.session_kind).toBe('device');
+    expect(Number(migratedDev.expires_at)).toBeGreaterThan(now + 170 * 24 * 60 * 60 * 1000);
+
+    // Legacy 24h Web Portal session remains 'web' and does NOT get silently stretched to 180d
+    const webRes = await srv.fetch('/api/admin/users', {
+      headers: { Authorization: `Bearer ${legacyWebToken}` },
+    });
+    expect(webRes.status).toBe(200);
+    const [migratedWeb] = srv.authState.sqlStorage
+      .exec<{ session_kind: string; expires_at: number }>(
+        'SELECT session_kind, expires_at FROM sessions WHERE token_hash = ?',
+        legacyWebHash,
+      )
+      .toArray();
+    expect(migratedWeb.session_kind).toBe('web');
+    expect(Number(migratedWeb.expires_at)).toBeLessThanOrEqual(now + ADMIN_SESSION_TTL_MS + 1000);
   });
 });

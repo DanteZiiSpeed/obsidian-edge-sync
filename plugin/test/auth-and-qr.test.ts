@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { bytesToBase64Url, createKeyCheck, randomBytes } from "@edge-sync/protocol";
 import { EdgeSyncApiClient } from "../src/api-client";
 import {
@@ -39,7 +39,7 @@ describe("Auth, keyCheck interception, QR pairing & RealtimeClient", () => {
       )
     ).rejects.toThrow(PasswordCheckError);
 
-    // 3. Valid password + valid keyCheck succeeds
+    // 3. Valid password + valid keyCheck succeeds and requests a long-lived device session
     server.tamperKeyCheck = null;
     const creds = await loginWithMasterPassword(
       api,
@@ -51,6 +51,16 @@ describe("Auth, keyCheck interception, QR pairing & RealtimeClient", () => {
     expect(creds.username).toBe("alice");
     expect(creds.token).toBeTruthy();
     expect(creds.vaultKeyB64).toBeTruthy();
+    expect(server.lastLoginPayload?.sessionKind).toBe("device");
+
+    // Logout revokes token on server
+    const authedApi = new EdgeSyncApiClient(
+      { serverUrl: creds.serverUrl, token: creds.token, deviceId: creds.deviceId },
+      server
+    );
+    await authedApi.logout();
+    expect(server.logoutCalls).toBe(1);
+    expect(server.tokens.has(creds.token)).toBe(false);
   });
 
   it("creates 5-minute HTTPS landing QR and redeems all 3 pairing formats (HTTPS, deep link, raw code)", async () => {
@@ -256,5 +266,96 @@ describe("Auth, keyCheck interception, QR pairing & RealtimeClient", () => {
     expect(sockets.length).toBe(1); // Did NOT open a new socket after revocation
 
     client.dispose();
+  });
+
+  it("recovers half-open zombie WebSocket via pong timeout watchdog and triggers onReconnect", async () => {
+    vi.useFakeTimers();
+    try {
+      const sockets: Array<{
+        readyState: number;
+        sent: string[];
+        closed: boolean;
+        onopen: ((ev: unknown) => void) | null;
+        onmessage: ((ev: { data: unknown }) => void) | null;
+        onerror: ((ev: unknown) => void) | null;
+        onclose: ((ev: { code?: number; reason?: string }) => void) | null;
+        send(data: string): void;
+        close(): void;
+      }> = [];
+
+      let reconnectEvents = 0;
+      const client = new RealtimeClient({
+        serverUrl: "https://sync.example.workers.dev",
+        token: "tok-1",
+        deviceId: "dev-mac",
+        pingIntervalMs: 1_000,
+        pongTimeoutMs: 500,
+        wsFactory: (): WebSocketLike => {
+          const sock = {
+            readyState: 1,
+            sent: [] as string[],
+            closed: false,
+            onopen: null as ((ev: unknown) => void) | null,
+            onmessage: null as ((ev: { data: unknown }) => void) | null,
+            onerror: null as ((ev: unknown) => void) | null,
+            onclose: null as ((ev: { code?: number; reason?: string }) => void) | null,
+            send(data: string) {
+              this.sent.push(data);
+            },
+            close() {
+              this.closed = true;
+              this.readyState = 3;
+            },
+          };
+          sockets.push(sock);
+          return sock;
+        },
+        callbacks: {
+          onSyncNotify: () => {},
+          onQuotaExceeded: () => {},
+          onAuthRevoked: () => {},
+          onReconnect: () => {
+            reconnectEvents++;
+          },
+        },
+      });
+
+      client.connect();
+      expect(sockets.length).toBe(1);
+      sockets[0].onopen?.({});
+      expect(client.isConnected()).toBe(true);
+      expect(reconnectEvents).toBe(0);
+
+      // Healthy ping/pong cycle keeps socket alive
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(sockets[0].sent.length).toBe(1);
+      sockets[0].onmessage?.({ data: JSON.stringify({ type: "pong", ts: 1 }) });
+      await vi.advanceTimersByTimeAsync(600);
+      expect(sockets.length).toBe(1);
+
+      // Half-open zombie state: ping sent, server never replies with pong -> forced reconnect after 500ms
+      await vi.advanceTimersByTimeAsync(400); // next ping at 2000ms
+      expect(sockets[0].sent.length).toBe(2);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(sockets[0].closed).toBe(true);
+      expect(sockets.length).toBe(2);
+
+      // New socket opens -> onReconnect fires so missed sync_notify changes are pulled!
+      sockets[1].onopen?.({});
+      expect(reconnectEvents).toBe(1);
+      expect(client.isConnected()).toBe(true);
+
+      // During active bulk transfer, HTTP chunk activity prevents false pong timeout disconnects
+      client.setBulkTransferActive(true);
+      await vi.advanceTimersByTimeAsync(1_000); // ping fires at 3500ms
+      client.noteExternalNetworkActivity();
+      await vi.advanceTimersByTimeAsync(600);
+      expect(sockets.length).toBe(2); // Did NOT falsely disconnect under uplink saturation!
+      client.setBulkTransferActive(false);
+
+      client.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

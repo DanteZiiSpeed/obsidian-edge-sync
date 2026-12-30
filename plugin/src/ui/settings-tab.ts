@@ -1,6 +1,10 @@
 import { PluginSettingTab, Setting } from "obsidian";
 import type { Plugin } from "obsidian";
-import { SUPPORTED_LOCALES } from "@edge-sync/protocol";
+import {
+  MAX_SINGLE_FILE_MB,
+  MOBILE_SOFT_WARN_FILE_MB,
+  SUPPORTED_LOCALES,
+} from "@edge-sync/protocol";
 import { extractDomain, formatBytes, formatShortTime } from "../format";
 import {
   isLanguageSetting,
@@ -65,17 +69,46 @@ export class EdgeSyncSettingTab extends PluginSettingTab {
   private formatLiveStatus(status: SyncStatusState): { dotClass: string; text: string } {
     const fileCount = this.countTrackedFiles();
     switch (status.phase) {
-      case "syncing":
+      case "syncing": {
+        const p = status.progress;
+        if (p && p.isLargeTransfer && p.totalBytes && p.totalBytes > 0) {
+          const file = p.currentFile ? p.currentFile.slice(p.currentFile.lastIndexOf("/") + 1) : "…";
+          const stage =
+            p.stage === "preparing"
+              ? this.controller.t("panel.syncing.stagePreparing", { file })
+              : p.stage === "downloading" || p.direction === "download"
+                ? this.controller.t("panel.syncing.stageDownloading", { file })
+                : this.controller.t("panel.syncing.stageUploading", { file });
+          const pct = Math.max(
+            0,
+            Math.min(100, Math.round(((p.transferredBytes ?? 0) / p.totalBytes) * 100))
+          );
+          const speedText =
+            p.bytesPerSecond && p.bytesPerSecond > 0
+              ? this.controller.t("panel.syncing.speed", { speed: formatBytes(p.bytesPerSecond) })
+              : "";
+          return {
+            dotClass: "is-syncing",
+            text:
+              this.controller.t("settings.statusSyncingLarge", {
+                stage,
+                percent: pct,
+                transferred: formatBytes(p.transferredBytes ?? 0),
+                total: formatBytes(p.totalBytes),
+              }) + speedText,
+          };
+        }
         return {
           dotClass: "is-syncing",
           text:
-            status.progress && status.progress.totalChunks > 0
+            p && p.totalChunks > 0
               ? this.controller.t("settings.statusSyncingChunks", {
-                  completed: status.progress.completedChunks,
-                  total: status.progress.totalChunks,
+                  completed: p.completedChunks,
+                  total: p.totalChunks,
                 })
               : this.controller.t("settings.statusSyncingCheck"),
         };
+      }
       case "offline":
         return {
           dotClass: "is-warn",
@@ -244,6 +277,12 @@ export class EdgeSyncSettingTab extends PluginSettingTab {
     const statusDot = statusStrip.createSpan({ cls: "edge-sync-status-dot" });
     const statusText = statusStrip.createSpan({ cls: "edge-sync-status-text" });
 
+    // Live large-file transfer progress slot (0 height / hidden unless large transfer active)
+    const transferSlot = card.createDiv({ cls: "edge-sync-transfer-wrap edge-sync-hidden" });
+    const transferTrack = transferSlot.createDiv({ cls: "edge-sync-transfer-track" });
+    const transferFill = transferTrack.createDiv({ cls: "edge-sync-transfer-fill" });
+    const transferHint = transferSlot.createDiv({ cls: "edge-sync-transfer-hint" });
+
     // Gentle on-demand update bar slot (0 height / hidden unless newer version exists)
     const updateSlot = card.createDiv({ cls: "edge-sync-update-slot edge-sync-hidden" });
 
@@ -310,6 +349,19 @@ export class EdgeSyncSettingTab extends PluginSettingTab {
       const info = this.formatLiveStatus(status);
       statusDot.className = `edge-sync-status-dot ${info.dotClass}`;
       statusText.textContent = info.text;
+
+      const p = status.progress;
+      if (status.phase === "syncing" && p && p.isLargeTransfer && p.totalChunks > 0) {
+        const pct =
+          p.totalBytes && p.totalBytes > 0
+            ? Math.max(0, Math.min(100, Math.round(((p.transferredBytes ?? 0) / p.totalBytes) * 100)))
+            : Math.max(0, Math.min(100, Math.round((p.completedChunks / p.totalChunks) * 100)));
+        transferSlot.removeClass("edge-sync-hidden");
+        transferFill.setCssProps({ "--edge-sync-transfer-width": `${pct}%` });
+        transferHint.textContent = this.controller.t("panel.syncing.resumableHint");
+      } else {
+        transferSlot.addClass("edge-sync-hidden");
+      }
 
       const isSyncing = status.phase === "syncing";
       syncNowBtn.disabled = isSyncing;
@@ -385,26 +437,45 @@ export class EdgeSyncSettingTab extends PluginSettingTab {
         });
       });
 
-    // Item 2: Large attachment skip threshold (MB)
+    // Item 2: Large attachment skip threshold (MB, up to 200 MB with soft mobile >50 MB warning)
     const defaultMB = this.controller.isMobile ? 5 : 20;
+    let mobileWarnEl: HTMLElement | null = null;
+    const refreshMobileWarn = (sizeMB: number) => {
+      if (!mobileWarnEl) return;
+      if (this.controller.isMobile && sizeMB > MOBILE_SOFT_WARN_FILE_MB) {
+        mobileWarnEl.removeClass("edge-sync-hidden");
+      } else {
+        mobileWarnEl.addClass("edge-sync-hidden");
+      }
+    };
+
     new Setting(body)
       .setName(this.controller.t("settings.maxFileSizeName"))
       .setDesc(this.controller.t("settings.maxFileSizeDesc", { defaultMB }))
       .addText((text) => {
         text.inputEl.type = "number";
         text.inputEl.min = "1";
-        text.inputEl.max = "100";
+        text.inputEl.max = String(MAX_SINGLE_FILE_MB);
         text.inputEl.addClass("edge-sync-tabular");
         text.setValue(String(settings.maxFileSizeMB)).onChange((raw) => {
           const parsed = Number.parseInt(raw, 10);
-          if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 100) {
+          if (Number.isFinite(parsed) && parsed >= 1 && parsed <= MAX_SINGLE_FILE_MB) {
             void (async () => {
               await this.controller.updateScopeSettings({ maxFileSizeMB: parsed });
               refreshMicroBadge();
+              refreshMobileWarn(parsed);
             })();
           }
         });
       });
+
+    mobileWarnEl = body.createEl("p", {
+      cls: "edge-sync-warn-inline edge-sync-tabular edge-sync-hidden",
+      text: this.controller.t("settings.maxFileSizeMobileWarn", {
+        warnMB: MOBILE_SOFT_WARN_FILE_MB,
+      }),
+    });
+    refreshMobileWarn(settings.maxFileSizeMB);
 
     // Item 3: Custom ignore paths
     new Setting(body)

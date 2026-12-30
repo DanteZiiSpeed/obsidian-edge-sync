@@ -76,12 +76,21 @@ export type SyncPhase =
   | "password_error"
   | "error";
 
+export type TransferStage = "preparing" | "uploading" | "downloading";
+
 export interface RealTransferProgress {
   direction: "upload" | "download" | "both";
+  stage?: TransferStage;
+  currentFile?: string;
   completedChunks: number;
   totalChunks: number;
   completedFiles: number;
   totalFiles: number;
+  transferredBytes?: number;
+  totalBytes?: number;
+  bytesPerSecond?: number;
+  isLargeTransfer?: boolean;
+  startedAt?: number;
 }
 
 export interface SyncStatusState {

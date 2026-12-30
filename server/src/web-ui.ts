@@ -1994,6 +1994,10 @@ export function renderPortalPage(prefillUsername = '', locale: ServerLocale = 'z
           body: JSON.stringify({ deviceName: 'Web Portal' }),
         });
         const pairData = await pairRes.json();
+        fetch('/api/auth/logout', {
+          method: 'POST',
+          headers: { 'Authorization': 'Bearer ' + loginData.token },
+        }).catch(() => {});
         if (!pairRes.ok) {
           showErr(pairData.error?.message || t('pairCreateFailed'));
           btn.disabled = false;
@@ -2517,6 +2521,10 @@ export function renderInvitePage(params: {
           body: JSON.stringify({ deviceName: 'Invite Web' }),
         });
         const pairData = await pairRes.json();
+        fetch('/api/auth/logout', {
+          method: 'POST',
+          headers: { 'Authorization': 'Bearer ' + regData.token },
+        }).catch(() => {});
         if (!pairRes.ok) {
           showErr(pairData.error?.message || t('pairCreateFailed'));
           btn.disabled = false;
@@ -2891,12 +2899,13 @@ export function renderAdminPage(params: {
         <div class="stack" style="gap:8px">
           <label>
             <span ${i18nAttr('qdMaxFileLabel')}>${escapeHtml(t.qdMaxFileLabel)}</span>
-            <input id="qd-maxfile" type="number" min="1" max="100" step="1" class="num" required />
+            <input id="qd-maxfile" type="number" min="1" max="200" step="1" class="num" required />
           </label>
           <div class="row">
             <button type="button" class="pill" data-qd-maxfile="5">5 MB</button>
             <button type="button" class="pill" data-qd-maxfile="20">20 MB</button>
             <button type="button" class="pill" data-qd-maxfile="50">50 MB</button>
+            <button type="button" class="pill" data-qd-maxfile="200">200 MB</button>
           </div>
         </div>
         <div class="row-end">
@@ -2976,12 +2985,13 @@ export function renderAdminPage(params: {
         <div class="stack" style="gap:8px">
           <label>
             <span ${i18nAttr('idMaxFileLabel')}>${escapeHtml(t.idMaxFileLabel)}</span>
-            <input id="id-maxfile" type="number" min="1" max="100" value="20" class="num" required />
+            <input id="id-maxfile" type="number" min="1" max="200" value="20" class="num" required />
           </label>
           <div class="row">
             <button type="button" class="pill" data-id-maxfile="5">5 MB</button>
             <button type="button" class="pill" data-id-maxfile="20">20 MB</button>
             <button type="button" class="pill" data-id-maxfile="50">50 MB</button>
+            <button type="button" class="pill" data-id-maxfile="200">200 MB</button>
           </div>
         </div>
         <div class="row-end">
@@ -3020,7 +3030,7 @@ export function renderAdminPage(params: {
     }
     function validateQuotaInputs(quotaMb, maxFileMb) {
       if (!Number.isFinite(quotaMb) || quotaMb < 1 || quotaMb > 5120) return t('valQuotaRange');
-      if (!Number.isFinite(maxFileMb) || maxFileMb < 1 || maxFileMb > 100) return t('valMaxFileRange');
+      if (!Number.isFinite(maxFileMb) || maxFileMb < 1 || maxFileMb > 200) return t('valMaxFileRange');
       if (maxFileMb > quotaMb) return t('valMaxFileGtQuota');
       return '';
     }
@@ -3753,6 +3763,10 @@ export function renderAdminPage(params: {
           body: JSON.stringify({ deviceName: 'Admin Self Pair' }),
         });
         const pairData = await pairRes.json();
+        fetch('/api/auth/logout', {
+          method: 'POST',
+          headers: { 'Authorization': 'Bearer ' + loginData.token },
+        }).catch(() => {});
         if (!pairRes.ok) {
           pdMsg.textContent = pairData.error?.message || t('pairCreateFailed');
           pdMsg.className = 'msg show err';

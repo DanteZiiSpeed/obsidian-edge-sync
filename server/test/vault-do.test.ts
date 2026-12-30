@@ -7,6 +7,8 @@ import {
   encryptFileToChunks,
   encryptMetadata,
   generateSalt,
+  LARGE_CHUNK_SIZE,
+  LARGE_FILE_HISTORY_THRESHOLD_BYTES,
   MAX_HISTORY_VERSIONS,
   TOMBSTONE_TTL_DAYS,
   utf8ToBytes,
@@ -520,5 +522,160 @@ describe('VaultDO Sync Engine, E2EE, Optimistic Locking, Quota & GC Alarm', () =
       })
     ).json()) as { usedBytes: number };
     expect(quotaAfter.usedBytes).toBe(0);
+  });
+
+  it('supports 2 MiB chunks, sync-first light storage for >10 MiB files (1 version + immediate delete GC), and pre-quota GC', async () => {
+    const srv = createTestServer();
+    const { token, vaultKey } = await setupUserVault(srv, {
+      quotaBytes: 256 * 1024 * 1024,
+      maxFileBytes: 200 * 1024 * 1024,
+    });
+
+    // 1. Upload a 2 MiB adaptive chunk (verifies 2 MiB chunk acceptance alongside 512 KiB chunks)
+    const twoMbPayload = new Uint8Array(LARGE_CHUNK_SIZE);
+    twoMbPayload.fill(7);
+    const enc2m = await encryptFileToChunks(vaultKey, twoMbPayload, LARGE_CHUNK_SIZE);
+    expect(enc2m.chunks.length).toBe(1);
+    const up2m = await srv.fetch(`/api/vault/chunks/${enc2m.chunks[0].hash}`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${token}` },
+      body: enc2m.chunks[0].data,
+    });
+    expect(up2m.status).toBe(201);
+
+    // 2. Large file (> 10 MiB reported size) retains only 1 history version and frees old chunks immediately on replace & delete
+    const pathId = await derivePathId(vaultKey, 'media/demo.mp4');
+    const cV1 = await encryptFileToChunks(vaultKey, new Uint8Array(4096).fill(11));
+    const cV2 = await encryptFileToChunks(vaultKey, new Uint8Array(4096).fill(22));
+    for (const c of [...cV1.chunks, ...cV2.chunks]) {
+      await srv.fetch(`/api/vault/chunks/${c.hash}`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${token}` },
+        body: c.data,
+      });
+    }
+
+    const largeSize = LARGE_FILE_HISTORY_THRESHOLD_BYTES + 1024;
+    const metaV1 = await encryptMetadata(vaultKey, {
+      path: 'media/demo.mp4',
+      mtime: Date.now(),
+      size: largeSize,
+    });
+    const b1 = (await (
+      await srv.fetch('/api/vault/batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          items: [
+            {
+              pathId,
+              baseRev: 0,
+              encMeta: metaV1,
+              chunkHashes: cV1.chunkHashes,
+              size: largeSize,
+              deleted: false,
+            },
+          ],
+        }),
+      })
+    ).json()) as VaultBatchResponse;
+    expect(b1.accepted.length).toBe(1);
+
+    // Replace large file with v2 -> v1 chunk is immediately garbage-collected, history retains only 1 version!
+    const metaV2 = await encryptMetadata(vaultKey, {
+      path: 'media/demo.mp4',
+      mtime: Date.now() + 1000,
+      size: largeSize,
+    });
+    const b2 = (await (
+      await srv.fetch('/api/vault/batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          items: [
+            {
+              pathId,
+              baseRev: b1.accepted[0].rev,
+              encMeta: metaV2,
+              chunkHashes: cV2.chunkHashes,
+              size: largeSize,
+              deleted: false,
+            },
+          ],
+        }),
+      })
+    ).json()) as VaultBatchResponse;
+    expect(b2.accepted.length).toBe(1);
+
+    const histAfterReplace = (await (
+      await srv.fetch(`/api/vault/history/${pathId}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      })
+    ).json()) as VaultHistoryResponse;
+    expect(histAfterReplace.versions.length).toBe(1);
+    expect(histAfterReplace.versions[0].rev).toBe(b2.accepted[0].rev);
+
+    const checkV1 = (await (
+      await srv.fetch('/api/vault/chunks/exists', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ hashes: [...cV1.chunkHashes, ...cV2.chunkHashes] }),
+      })
+    ).json()) as ChunksExistsResponse;
+    expect(checkV1.missing).toEqual(cV1.chunkHashes);
+    expect(checkV1.existing).toEqual(cV2.chunkHashes);
+
+    // Delete large file -> tombstone stays in /changes (prevents offline resurrection), but v2 chunks are freed IMMEDIATELY!
+    const delMeta = await encryptMetadata(vaultKey, {
+      path: 'media/demo.mp4',
+      mtime: Date.now() + 2000,
+      size: 0,
+      deleted: true,
+    });
+    await srv.fetch('/api/vault/batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        items: [
+          {
+            pathId,
+            baseRev: b2.accepted[0].rev,
+            encMeta: delMeta,
+            chunkHashes: [],
+            size: 0,
+            deleted: true,
+          },
+        ],
+      }),
+    });
+
+    const checkAfterDel = (await (
+      await srv.fetch('/api/vault/chunks/exists', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ hashes: cV2.chunkHashes }),
+      })
+    ).json()) as ChunksExistsResponse;
+    expect(checkAfterDel.missing).toEqual(cV2.chunkHashes);
+
+    const changesRes = (await (
+      await srv.fetch('/api/vault/changes?since=0', {
+        headers: { Authorization: `Bearer ${token}` },
+      })
+    ).json()) as VaultChangesResponse;
+    expect(changesRes.changes.some((c) => c.pathId === pathId && c.deleted)).toBe(true);
+
+    // 3. Batch lookup across > 80 hashes works cleanly
+    const manyHashes = Array.from({ length: 120 }, (_, i) => i.toString(16).padStart(64, '0'));
+    manyHashes[105] = enc2m.chunks[0].hash;
+    const manyRes = (await (
+      await srv.fetch('/api/vault/chunks/exists', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ hashes: manyHashes }),
+      })
+    ).json()) as ChunksExistsResponse;
+    expect(manyRes.existing).toEqual([enc2m.chunks[0].hash]);
+    expect(manyRes.missing.length).toBe(119);
   });
 });

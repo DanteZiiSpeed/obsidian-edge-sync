@@ -3,6 +3,7 @@ import {
   DEFAULT_INVITE_TTL_DAYS,
   DEFAULT_MAX_FILE_BYTES,
   DEFAULT_USER_QUOTA_BYTES,
+  MAX_SINGLE_FILE_BYTES,
   PAIRING_TTL_MS,
   PAIRING_TTL_SECONDS,
   PROTOCOL_VERSION,
@@ -33,6 +34,7 @@ import {
   type ReinitVaultRequest,
   type ReinitVaultResponse,
   type ServerStatusResponse,
+  type SessionKind,
   type UserProfile,
   type UserRole,
   type UserStatus,
@@ -50,7 +52,13 @@ import {
 } from './crypto';
 import type { DOStateLike, Env } from './env';
 import { errorResponse, jsonResponse, parseJsonBody } from './http';
-import { ADMIN_SESSION_TTL_MS, SESSION_TTL_MS, type VerifiedSession } from './types';
+import {
+  ADMIN_SESSION_TTL_MS,
+  DEVICE_SESSION_TTL_MS,
+  SESSION_SLIDING_RENEW_INTERVAL_MS,
+  SESSION_TTL_MS,
+  type VerifiedSession,
+} from './types';
 
 interface UserRow extends Record<string, unknown> {
   id: string;
@@ -94,6 +102,8 @@ interface SessionRow extends Record<string, unknown> {
   username: string;
   device_id: string;
   device_name: string | null;
+  session_kind?: string;
+  ttl_ms?: number;
   expires_at: number;
   created_at: number;
 }
@@ -125,7 +135,12 @@ const USERNAME_RE = /^[a-z0-9][a-z0-9._-]{1,31}$/;
 const MIN_QUOTA_BYTES = 1024;
 const MAX_QUOTA_BYTES = 5 * 1024 * 1024 * 1024; // 5 GiB
 const MIN_MAX_FILE_BYTES = 1024;
-const MAX_SINGLE_FILE_BYTES = 100 * 1024 * 1024; // 100 MiB
+const WEB_SESSION_DEVICE_NAMES = new Set([
+  'Web Portal',
+  'Admin Web',
+  'Admin Self Pair',
+  'Invite Web',
+]);
 
 // Anti-brute-force rate limit parameters
 const LOGIN_FREE_ATTEMPTS = 5;
@@ -145,7 +160,7 @@ function validateQuotaBounds(quotaBytes: number, maxFileBytes: number): string |
     maxFileBytes < MIN_MAX_FILE_BYTES ||
     maxFileBytes > MAX_SINGLE_FILE_BYTES
   ) {
-    return '单文件上限须在 1 KB 至 100 MB 之间';
+    return '单文件上限须在 1 KB 至 200 MB 之间';
   }
   if (maxFileBytes > quotaBytes) {
     return '单文件上限不能超过个人空间配额';
@@ -204,10 +219,37 @@ export class AuthDO {
         username TEXT NOT NULL,
         device_id TEXT NOT NULL,
         device_name TEXT,
+        session_kind TEXT NOT NULL DEFAULT 'device',
+        ttl_ms INTEGER NOT NULL DEFAULT 0,
         expires_at INTEGER NOT NULL,
         created_at INTEGER NOT NULL
       )
     `);
+    const sessionCols = new Set(
+      sql
+        .exec<{ name: string }>('PRAGMA table_info(sessions)')
+        .toArray()
+        .map((c) => c.name),
+    );
+    if (!sessionCols.has('session_kind')) {
+      sql.exec(`ALTER TABLE sessions ADD COLUMN session_kind TEXT NOT NULL DEFAULT 'device'`);
+      sql.exec(
+        `UPDATE sessions
+         SET session_kind = 'web'
+         WHERE device_name IN ('Web Portal', 'Admin Web', 'Admin Self Pair', 'Invite Web')`,
+      );
+    }
+    if (!sessionCols.has('ttl_ms')) {
+      sql.exec(`ALTER TABLE sessions ADD COLUMN ttl_ms INTEGER NOT NULL DEFAULT 0`);
+      sql.exec(
+        `UPDATE sessions
+         SET ttl_ms = CASE
+           WHEN session_kind = 'device' THEN ?
+           ELSE MAX(0, expires_at - created_at)
+         END`,
+        DEVICE_SESSION_TTL_MS,
+      );
+    }
     sql.exec(`
       CREATE TABLE IF NOT EXISTS invites (
         code TEXT PRIMARY KEY,
@@ -460,18 +502,26 @@ export class AuthDO {
     user: UserRow;
     deviceId?: string;
     deviceName?: string;
+    sessionKind?: SessionKind;
     ttlMs?: number;
     now: number;
-  }): Promise<{ token: string; deviceId: string; expiresAt: number }> {
+  }): Promise<{ token: string; deviceId: string; expiresAt: number; ttlMs: number; sessionKind: SessionKind }> {
+    this.state.storage.sql.exec('DELETE FROM sessions WHERE expires_at < ?', params.now);
     const token = randomBase64Url(32);
     const tokenHash = await hashSessionToken(token);
     const deviceId = params.deviceId?.trim() || randomId('dev');
+    const sessionKind: SessionKind = params.sessionKind ?? 'device';
     const ttlMs =
-      params.ttlMs ?? (params.user.role === 'admin' ? ADMIN_SESSION_TTL_MS : SESSION_TTL_MS);
+      params.ttlMs ??
+      (sessionKind === 'device'
+        ? DEVICE_SESSION_TTL_MS
+        : params.user.role === 'admin'
+          ? ADMIN_SESSION_TTL_MS
+          : SESSION_TTL_MS);
     const expiresAt = params.now + ttlMs;
     this.state.storage.sql.exec(
-      `INSERT INTO sessions (token_hash, role, user_id, vault_id, username, device_id, device_name, expires_at, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO sessions (token_hash, role, user_id, vault_id, username, device_id, device_name, session_kind, ttl_ms, expires_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       tokenHash,
       params.user.role,
       params.user.id,
@@ -479,10 +529,12 @@ export class AuthDO {
       params.user.username,
       deviceId,
       params.deviceName ?? null,
+      sessionKind,
+      ttlMs,
       expiresAt,
       params.now,
     );
-    return { token, deviceId, expiresAt };
+    return { token, deviceId, expiresAt, ttlMs, sessionKind };
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -573,6 +625,8 @@ export class AuthDO {
         const session = await this.issueSession({
           user: admin,
           deviceName: body.deviceName ?? 'Admin Web',
+          sessionKind: 'web',
+          ttlMs: SESSION_TTL_MS,
           now,
         });
 
@@ -764,6 +818,8 @@ export class AuthDO {
         const session = await this.issueSession({
           user,
           deviceName: body.deviceName ?? 'Web',
+          sessionKind: 'device',
+          ttlMs: DEVICE_SESSION_TTL_MS,
           now,
         });
 
@@ -838,6 +894,8 @@ export class AuthDO {
         const session = await this.issueSession({
           user: updated,
           deviceName: body.deviceName ?? 'Reinit Device',
+          sessionKind: 'device',
+          ttlMs: DEVICE_SESSION_TTL_MS,
           now,
         });
 
@@ -852,7 +910,7 @@ export class AuthDO {
       // POST /login (dual-dimension IP + username exponential backoff, uniform 401 anti-enumeration)
       if (method === 'POST' && path === '/login') {
         const body = await parseJsonBody<
-          Partial<LoginRequest> & { password?: string; rememberMe?: boolean }
+          Partial<LoginRequest> & { password?: string; rememberMe?: boolean; skipCookie?: boolean }
         >(request);
         if (!body || !body.username) {
           return errorResponse(400, 'BAD_REQUEST', '请提供用户名和认证密钥');
@@ -901,13 +959,31 @@ export class AuthDO {
         this.clearLoginFailures(clientIp, username);
         this.state.storage.sql.exec('UPDATE users SET last_active_at = ? WHERE id = ?', now, user.id);
         const refreshed = this.getUserById(user.id)!;
+        const trimmedDeviceName = typeof body.deviceName === 'string' ? body.deviceName.trim() : '';
+        const isExplicitWeb =
+          body.sessionKind === 'web' ||
+          typeof body.rememberMe === 'boolean' ||
+          body.skipCookie === true ||
+          WEB_SESSION_DEVICE_NAMES.has(trimmedDeviceName);
+        const sessionKind: SessionKind =
+          body.sessionKind === 'device'
+            ? 'device'
+            : isExplicitWeb
+              ? 'web'
+              : trimmedDeviceName.length > 0
+                ? 'device'
+                : 'web';
+        const ttlMs =
+          sessionKind === 'device'
+            ? DEVICE_SESSION_TTL_MS
+            : refreshed.role === 'admin' && body.rememberMe !== true
+              ? ADMIN_SESSION_TTL_MS
+              : SESSION_TTL_MS;
         const session = await this.issueSession({
           user: refreshed,
-          deviceName: body.deviceName ?? 'Device',
-          ttlMs:
-            refreshed.role === 'admin' && body.rememberMe === true
-              ? SESSION_TTL_MS
-              : undefined,
+          deviceName: trimmedDeviceName || 'Device',
+          sessionKind,
+          ttlMs,
           now,
         });
 
@@ -961,6 +1037,30 @@ export class AuthDO {
         if (body.requiredRole === 'admin' && user.role !== 'admin') {
           return errorResponse(403, 'FORBIDDEN', '仅管理员可执行此操作');
         }
+        const sessionKind: SessionKind = session.session_kind === 'web' ? 'web' : 'device';
+        const storedTtlMs = Number(session.ttl_ms ?? 0);
+        const inferredTtlMs =
+          storedTtlMs > 0 ? storedTtlMs : Math.max(0, Number(session.expires_at) - Number(session.created_at));
+        const slidingTtlMs =
+          sessionKind === 'device'
+            ? DEVICE_SESSION_TTL_MS
+            : inferredTtlMs >= SESSION_TTL_MS
+              ? SESSION_TTL_MS
+              : 0;
+        let renewed = false;
+        if (
+          slidingTtlMs > 0 &&
+          Number(session.expires_at) < now + slidingTtlMs - SESSION_SLIDING_RENEW_INTERVAL_MS
+        ) {
+          const nextExpiresAt = now + slidingTtlMs;
+          this.state.storage.sql.exec(
+            'UPDATE sessions SET expires_at = ?, ttl_ms = ? WHERE token_hash = ?',
+            nextExpiresAt,
+            slidingTtlMs,
+            tokenHash,
+          );
+          renewed = true;
+        }
         const verified: VerifiedSession = {
           role: user.role === 'admin' ? 'admin' : 'user',
           userId: user.id,
@@ -969,6 +1069,10 @@ export class AuthDO {
           deviceId: session.device_id,
           quotaBytes: Number(user.quota_bytes),
           maxFileBytes: Number(user.max_file_bytes),
+          sessionKind,
+          ...(renewed
+            ? { renewed: true, ttlSeconds: Math.floor(slidingTtlMs / 1000) }
+            : {}),
         };
         return jsonResponse(verified);
       }
@@ -1075,6 +1179,8 @@ export class AuthDO {
         const session = await this.issueSession({
           user: refreshed,
           deviceName: body.deviceName ?? 'Paired Device',
+          sessionKind: 'device',
+          ttlMs: DEVICE_SESSION_TTL_MS,
           now,
         });
 

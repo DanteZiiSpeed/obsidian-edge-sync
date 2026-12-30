@@ -119,11 +119,18 @@ export interface InviteRegisterResponse {
   deviceId: string;
 }
 
+/** Distinguishes long-lived Obsidian sync device sessions from browser web sessions. */
+export type SessionKind = 'device' | 'web';
+
 /** POST /api/auth/login */
 export interface LoginRequest {
   username: string;
   authSecret: string;
   deviceName?: string;
+  /** Optional persistence flag for Web/PWA admin login (30 days vs 24 hours). */
+  rememberMe?: boolean;
+  /** Session category: `'device'` for Obsidian sync clients, `'web'` for browser sessions. */
+  sessionKind?: SessionKind;
 }
 
 export interface LoginResponse {

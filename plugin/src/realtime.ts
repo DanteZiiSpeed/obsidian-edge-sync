@@ -24,6 +24,7 @@ export interface RealtimeClientCallbacks {
   onQuotaExceeded: (msg: WsQuotaExceededMessage) => void;
   onAuthRevoked: (msg: WsAuthRevokedMessage) => void;
   onConnectionChange?: (connected: boolean) => void;
+  onReconnect?: () => void;
 }
 
 export interface RealtimeClientOptions {
@@ -32,12 +33,15 @@ export interface RealtimeClientOptions {
   deviceId: string;
   wsFactory?: WebSocketFactory;
   callbacks: RealtimeClientCallbacks;
+  pingIntervalMs?: number;
+  pongTimeoutMs?: number;
 }
 
 const WS_OPEN = 1;
 const MIN_BACKOFF_MS = 1_000;
 const MAX_BACKOFF_MS = 30_000;
-const PING_INTERVAL_MS = 45_000;
+const DEFAULT_PING_INTERVAL_MS = 45_000;
+const DEFAULT_PONG_TIMEOUT_MS = 10_000;
 
 /**
  * Browser-native WebSocket realtime client (zero Node.js dependencies).
@@ -49,13 +53,19 @@ export class RealtimeClient {
   private deviceId: string;
   private readonly wsFactory: WebSocketFactory;
   private readonly callbacks: RealtimeClientCallbacks;
+  private readonly pingIntervalMs: number;
+  private readonly pongTimeoutMs: number;
 
   private ws: WebSocketLike | null = null;
   private disposed = false;
   private authRevoked = false;
+  private hasConnectedOnce = false;
+  private connected = false;
+  private bulkTransferActive = false;
   private backoffMs = MIN_BACKOFF_MS;
   private reconnectTimer: number | null = null;
   private pingTimer: number | null = null;
+  private pongTimeoutTimer: number | null = null;
 
   constructor(options: RealtimeClientOptions) {
     this.serverUrl = normalizeServerUrl(options.serverUrl);
@@ -64,6 +74,32 @@ export class RealtimeClient {
     this.wsFactory =
       options.wsFactory ?? ((url: string) => new window.WebSocket(url) as unknown as WebSocketLike);
     this.callbacks = options.callbacks;
+    this.pingIntervalMs = options.pingIntervalMs ?? DEFAULT_PING_INTERVAL_MS;
+    this.pongTimeoutMs = options.pongTimeoutMs ?? DEFAULT_PONG_TIMEOUT_MS;
+  }
+
+  isConnected(): boolean {
+    return this.connected && this.ws !== null && this.ws.readyState === WS_OPEN;
+  }
+
+  /**
+   * Signals that large-file HTTP transfers are actively saturating uplink/downlink,
+   * relaxing the pong watchdog so bufferbloat never causes false disconnects.
+   */
+  setBulkTransferActive(active: boolean): void {
+    this.bulkTransferActive = active;
+    if (active) {
+      this.clearPongTimeout();
+    }
+  }
+
+  /**
+   * Records successful HTTP chunk activity during bulk transfer as proof of live connectivity.
+   */
+  noteExternalNetworkActivity(): void {
+    if (this.bulkTransferActive) {
+      this.clearPongTimeout();
+    }
   }
 
   updateCredentials(serverUrl: string, token: string, deviceId: string): void {
@@ -71,6 +107,7 @@ export class RealtimeClient {
     this.token = token;
     this.deviceId = deviceId;
     this.authRevoked = false;
+    this.hasConnectedOnce = false;
   }
 
   private buildWsUrl(): string {
@@ -98,13 +135,20 @@ export class RealtimeClient {
 
       socket.onopen = () => {
         if (this.ws !== socket) return;
+        const isReconnect = this.hasConnectedOnce;
+        this.hasConnectedOnce = true;
+        this.connected = true;
         this.backoffMs = MIN_BACKOFF_MS;
         this.callbacks.onConnectionChange?.(true);
         this.startPing();
+        if (isReconnect) {
+          this.callbacks.onReconnect?.();
+        }
       };
 
       socket.onmessage = (ev) => {
         if (this.ws !== socket) return;
+        this.clearPongTimeout();
         if (typeof ev.data !== "string") return;
         const msg = parseWsMessage(ev.data);
         if (!msg) return;
@@ -137,6 +181,7 @@ export class RealtimeClient {
       socket.onclose = (ev) => {
         if (this.ws !== socket) return;
         this.ws = null;
+        this.connected = false;
         this.stopPing();
         this.callbacks.onConnectionChange?.(false);
 
@@ -162,18 +207,17 @@ export class RealtimeClient {
 
   /**
    * Immediately reconnects (called on iOS/Android visibilitychange -> visible or window online).
+   * Pings an existing open socket with a pong watchdog so half-open zombie connections recover fast.
    */
   reconnectNow(): void {
     if (this.disposed || this.authRevoked) return;
     if (!this.serverUrl || !this.token) return;
     this.backoffMs = MIN_BACKOFF_MS;
     if (this.ws && this.ws.readyState === WS_OPEN) {
-      try {
-        this.ws.send(serializeWsMessage({ type: "ping", ts: Date.now() }));
+      if (this.sendPingWithWatchdog()) {
         return;
-      } catch {
-        // Socket is stale after mobile background suspend; reopen cleanly
       }
+      // Socket is stale after mobile background suspend; fall through to reopen cleanly
     }
     this.connect();
   }
@@ -181,6 +225,7 @@ export class RealtimeClient {
   disconnect(): void {
     this.clearTimers();
     this.closeSocketOnly();
+    this.connected = false;
     this.callbacks.onConnectionChange?.(false);
   }
 
@@ -189,20 +234,64 @@ export class RealtimeClient {
     this.disconnect();
   }
 
+  private sendPingWithWatchdog(): boolean {
+    if (!this.ws || this.ws.readyState !== WS_OPEN) {
+      return false;
+    }
+    const targetSocket = this.ws;
+    try {
+      targetSocket.send(serializeWsMessage({ type: "ping", ts: Date.now() }));
+      this.armPongTimeout(targetSocket);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private armPongTimeout(targetSocket: WebSocketLike): void {
+    this.clearPongTimeout();
+    const timeoutMs = this.bulkTransferActive
+      ? Math.max(this.pongTimeoutMs * 4, 45_000)
+      : this.pongTimeoutMs;
+    this.pongTimeoutTimer = window.setTimeout(() => {
+      this.pongTimeoutTimer = null;
+      if (this.disposed || this.authRevoked || this.ws !== targetSocket) {
+        return;
+      }
+      // Half-open zombie socket: no pong received in time -> force clean reconnect
+      this.connected = false;
+      this.clearTimers();
+      this.closeSocketOnly();
+      this.callbacks.onConnectionChange?.(false);
+      this.backoffMs = MIN_BACKOFF_MS;
+      this.connect();
+    }, timeoutMs);
+  }
+
+  private clearPongTimeout(): void {
+    if (this.pongTimeoutTimer !== null) {
+      window.clearTimeout(this.pongTimeoutTimer);
+      this.pongTimeoutTimer = null;
+    }
+  }
+
   private startPing(): void {
     this.stopPing();
     this.pingTimer = window.setInterval(() => {
       if (this.ws && this.ws.readyState === WS_OPEN) {
-        try {
-          this.ws.send(serializeWsMessage({ type: "ping", ts: Date.now() }));
-        } catch {
-          // Ignore send errors; onclose will reconnect
+        if (!this.sendPingWithWatchdog()) {
+          this.connected = false;
+          this.clearTimers();
+          this.closeSocketOnly();
+          this.callbacks.onConnectionChange?.(false);
+          this.scheduleReconnect();
         }
       }
-    }, PING_INTERVAL_MS);
+    }, this.pingIntervalMs);
   }
 
   private stopPing(): void {
+    this.clearPongTimeout();
     if (this.pingTimer !== null) {
       window.clearInterval(this.pingTimer);
       this.pingTimer = null;

@@ -1,7 +1,57 @@
 import { Modal } from "obsidian";
-import type { SyncStatusState } from "../types";
+import { formatBytes } from "../format";
+import type { RealTransferProgress, SyncStatusState } from "../types";
 import type { PluginUIController } from "./controller";
 import { createStatusIconEl } from "./icons";
+
+function extractBasename(path?: string): string {
+  if (!path) return "";
+  const idx = path.lastIndexOf("/");
+  return idx >= 0 ? path.slice(idx + 1) : path;
+}
+
+function computeProgressPercent(progress: RealTransferProgress): number {
+  if (progress.totalBytes && progress.totalBytes > 0 && progress.transferredBytes !== undefined) {
+    return Math.max(0, Math.min(100, Math.round((progress.transferredBytes / progress.totalBytes) * 100)));
+  }
+  if (progress.totalChunks > 0) {
+    return Math.max(0, Math.min(100, Math.round((progress.completedChunks / progress.totalChunks) * 100)));
+  }
+  return 0;
+}
+
+function shouldExpandCompactStatus(status: SyncStatusState): boolean {
+  if (status.phase !== "syncing" || !status.progress) return false;
+  if (status.progress.isLargeTransfer) return true;
+  if (status.progress.startedAt && Date.now() - status.progress.startedAt >= 1500) {
+    return true;
+  }
+  return false;
+}
+
+function formatStageLabel(progress: RealTransferProgress, controller: PluginUIController): string {
+  const file = extractBasename(progress.currentFile) || "…";
+  if (progress.stage === "preparing") {
+    return controller.t("panel.syncing.stagePreparing", { file });
+  }
+  if (progress.stage === "downloading" || progress.direction === "download") {
+    return controller.t("panel.syncing.stageDownloading", { file });
+  }
+  return controller.t("panel.syncing.stageUploading", { file });
+}
+
+function formatCompactStatusLabel(progress: RealTransferProgress): string {
+  const arrow = progress.direction === "download" ? "↓" : "↑";
+  if (progress.stage === "preparing") {
+    return progress.totalFiles > 1
+      ? `${arrow} … · ${progress.completedFiles}/${progress.totalFiles}`
+      : `${arrow} …`;
+  }
+  const pct = computeProgressPercent(progress);
+  return progress.totalFiles > 1
+    ? `${arrow} ${pct}% · ${progress.completedFiles}/${progress.totalFiles}`
+    : `${arrow} ${pct}%`;
+}
 
 function buildTooltip(status: SyncStatusState, controller: PluginUIController): string {
   switch (status.phase) {
@@ -10,6 +60,21 @@ function buildTooltip(status: SyncStatusState, controller: PluginUIController): 
     case "idle":
       return controller.t("status.tip.idle");
     case "syncing":
+      if (status.progress && status.progress.isLargeTransfer) {
+        const stage = formatStageLabel(status.progress, controller);
+        const pct = computeProgressPercent(status.progress);
+        const bytesPart =
+          status.progress.totalBytes && status.progress.totalBytes > 0
+            ? ` (${formatBytes(status.progress.transferredBytes ?? 0)} / ${formatBytes(status.progress.totalBytes)})`
+            : "";
+        const speedPart =
+          status.progress.bytesPerSecond && status.progress.bytesPerSecond > 0
+            ? controller.t("panel.syncing.speed", {
+                speed: formatBytes(status.progress.bytesPerSecond),
+              })
+            : "";
+        return `${stage} · ${pct}%${bytesPart}${speedPart}`;
+      }
       if (status.progress && status.progress.totalChunks > 0) {
         return controller.t("status.tip.syncingChunks", {
           completed: status.progress.completedChunks,
@@ -115,14 +180,16 @@ function getPanelCopy(status: SyncStatusState, controller: PluginUIController, c
       return {
         title: controller.t("panel.syncing.title"),
         scope:
-          status.progress && status.progress.totalChunks > 0
-            ? controller.t("panel.syncing.scopeChunks", {
-                completedChunks: status.progress.completedChunks,
-                totalChunks: status.progress.totalChunks,
-                completedFiles: status.progress.completedFiles,
-                totalFiles: status.progress.totalFiles,
-              })
-            : controller.t("panel.syncing.scopeIdle"),
+          status.progress && status.progress.currentFile && status.progress.isLargeTransfer
+            ? formatStageLabel(status.progress, controller)
+            : status.progress && status.progress.totalChunks > 0
+              ? controller.t("panel.syncing.scopeChunks", {
+                  completedChunks: status.progress.completedChunks,
+                  totalChunks: status.progress.totalChunks,
+                  completedFiles: status.progress.completedFiles,
+                  totalFiles: status.progress.totalFiles,
+                })
+              : controller.t("panel.syncing.scopeIdle"),
         primaryLabel: controller.t("panel.syncing.action"),
         primaryAction: () => {
           close();
@@ -145,7 +212,7 @@ function getPanelCopy(status: SyncStatusState, controller: PluginUIController, c
 
 /**
  * Minimalist status panel strictly following:
- * Universal Icon > Short Title > Impact Scope Subtitle > Single Primary Action Button.
+ * Universal Icon > Short Title > Impact Scope Subtitle > Real Transfer Detail > Single Primary Action Button.
  */
 export class StatusPanelModal extends Modal {
   private readonly controller: PluginUIController;
@@ -190,20 +257,49 @@ export class StatusPanelModal extends Modal {
     // 2. Short Title
     wrap.createEl("h3", { cls: "edge-sync-panel-title", text: copy.title });
 
-    // 3. Subtitle (Impact scope)
+    // 3. Subtitle (Impact scope / active stage)
     wrap.createEl("p", { cls: "edge-sync-panel-scope", text: copy.scope });
 
-    // Real chunk progress (ONLY shown when genuine chunk transfer is active)
+    // Real transfer progress (ONLY shown when genuine chunk/file transfer is active)
     if (status.phase === "syncing" && status.progress && status.progress.totalChunks > 0) {
-      wrap.createDiv({
+      const p = status.progress;
+      const pct = computeProgressPercent(p);
+      const transferBox = wrap.createDiv({ cls: "edge-sync-transfer-wrap" });
+
+      const track = transferBox.createDiv({ cls: "edge-sync-transfer-track" });
+      const fill = track.createDiv({ cls: "edge-sync-transfer-fill" });
+      fill.setCssProps({ "--edge-sync-transfer-width": `${pct}%` });
+
+      const hasBytes = p.totalBytes !== undefined && p.totalBytes > 0;
+      const speedText =
+        p.bytesPerSecond && p.bytesPerSecond > 0
+          ? this.controller.t("panel.syncing.speed", { speed: formatBytes(p.bytesPerSecond) })
+          : "";
+      const summaryText = hasBytes
+        ? this.controller.t("panel.syncing.bytesProgress", {
+            transferred: formatBytes(p.transferredBytes ?? 0),
+            total: formatBytes(p.totalBytes!),
+            completedFiles: p.completedFiles,
+            totalFiles: p.totalFiles,
+          }) + speedText
+        : this.controller.t("panel.syncing.progress", {
+            completedChunks: p.completedChunks,
+            totalChunks: p.totalChunks,
+            completedFiles: p.completedFiles,
+            totalFiles: p.totalFiles,
+          });
+
+      transferBox.createDiv({
         cls: "edge-sync-panel-progress edge-sync-tabular",
-        text: this.controller.t("panel.syncing.progress", {
-          completedChunks: status.progress.completedChunks,
-          totalChunks: status.progress.totalChunks,
-          completedFiles: status.progress.completedFiles,
-          totalFiles: status.progress.totalFiles,
-        }),
+        text: summaryText,
       });
+
+      if (p.isLargeTransfer) {
+        transferBox.createDiv({
+          cls: "edge-sync-transfer-hint",
+          text: this.controller.t("panel.syncing.resumableHint"),
+        });
+      }
     }
 
     // 4. Single Primary Action Button
@@ -218,7 +314,8 @@ export class StatusPanelModal extends Modal {
 
 /**
  * Single universal SVG status indicator for Desktop status bar and Mobile top/ribbon bar.
- * Silent low-contrast monochrome when idle; never pops toasts or flashes "Just synced" text.
+ * Silent low-contrast monochrome when idle; reveals compact real-time percentage only
+ * during large or sustained transfers (zero toast popups).
  */
 export class StatusIndicator {
   private readonly controller: PluginUIController;
@@ -254,6 +351,14 @@ export class StatusIndicator {
   private render(status: SyncStatusState): void {
     this.element.empty();
     this.element.appendChild(createStatusIconEl(status.phase, 16));
+    const expandLive = !this.controller.isMobile && shouldExpandCompactStatus(status);
+    this.element.toggleClass("is-expanded", expandLive);
+    if (expandLive && status.progress) {
+      this.element.createSpan({
+        cls: "edge-sync-status-live edge-sync-tabular",
+        text: formatCompactStatusLabel(status.progress),
+      });
+    }
     const tip = buildTooltip(status, this.controller);
     this.element.setAttribute("aria-label", tip);
     this.element.setAttribute("title", tip);

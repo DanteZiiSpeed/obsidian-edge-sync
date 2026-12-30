@@ -105,6 +105,7 @@ export async function loginWithMasterPassword(
       username,
       authSecret: derived.authSecret,
       deviceName,
+      sessionKind: "device",
     });
   } catch (err) {
     if (err instanceof ApiError && err.isRateLimited) {

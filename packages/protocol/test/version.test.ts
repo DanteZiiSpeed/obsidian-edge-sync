@@ -8,9 +8,9 @@ import {
 } from '../src/index.js';
 
 describe('Release constants & SemVer comparison', () => {
-  it('exports canonical v0.3.5 plugin metadata constants', () => {
+  it('exports canonical v0.3.6 plugin metadata constants', () => {
     expect(PLUGIN_ID).toBe('edge-sync');
-    expect(APP_VERSION).toBe('0.3.5');
+    expect(APP_VERSION).toBe('0.3.6');
     expect(GITHUB_REPO).toBe('DanteZiiSpeed/obsidian-edge-sync');
   });
 

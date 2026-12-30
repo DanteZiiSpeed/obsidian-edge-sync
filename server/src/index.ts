@@ -107,6 +107,16 @@ function isSecureRequest(url: URL): boolean {
   return url.protocol === 'https:';
 }
 
+function appendSetCookie(response: Response, cookieHeader: string): Response {
+  const headers = new Headers(response.headers);
+  headers.append('Set-Cookie', cookieHeader);
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 async function reportUsage(
   env: Env,
   ctx: ExecutionContext | undefined,
@@ -207,7 +217,7 @@ export async function handleRequest(
       if (adminToken) {
         const verified = await verifyToken(env, adminToken, 'admin');
         if (verified.ok) {
-          return new Response(null, {
+          let redirectRes = new Response(null, {
             status: 302,
             headers: {
               Location: '/admin',
@@ -215,6 +225,18 @@ export async function handleRequest(
               ...langHeaders,
             },
           });
+          if (
+            !extractBearerToken(request) &&
+            cookies[ADMIN_COOKIE_NAME] &&
+            verified.session.renewed &&
+            verified.session.ttlSeconds
+          ) {
+            redirectRes = appendSetCookie(
+              redirectRes,
+              makeSessionCookie(ADMIN_COOKIE_NAME, adminToken, verified.session.ttlSeconds, secure),
+            );
+          }
+          return redirectRes;
         }
       }
     }
@@ -310,7 +332,7 @@ export async function handleRequest(
     ]);
     const usersData = await readJson<AdminListUsersResponse>(usersRes);
     const invitesData = await readJson<AdminListInvitesResponse>(invitesRes);
-    return htmlResponse(
+    let pageRes = htmlResponse(
       renderAdminPage({
         adminUsername: verified.session.username,
         users: usersData.users,
@@ -322,6 +344,19 @@ export async function handleRequest(
       200,
       langHeaders,
     );
+    if (
+      !extractBearerToken(request) &&
+      adminToken &&
+      cookies[ADMIN_COOKIE_NAME] &&
+      verified.session.renewed &&
+      verified.session.ttlSeconds
+    ) {
+      pageRes = appendSetCookie(
+        pageRes,
+        makeSessionCookie(ADMIN_COOKIE_NAME, adminToken, verified.session.ttlSeconds, secure),
+      );
+    }
+    return pageRes;
   }
 
   // =========================================================================
@@ -349,7 +384,12 @@ export async function handleRequest(
       }),
     });
     return jsonResponse(data, 201, {
-      'Set-Cookie': makeSessionCookie(ADMIN_COOKIE_NAME, data.token, 86400, secure),
+      'Set-Cookie': makeSessionCookie(
+        ADMIN_COOKIE_NAME,
+        data.token,
+        ADMIN_COOKIE_REMEMBER_MAX_AGE,
+        secure,
+      ),
     });
   }
 
@@ -410,13 +450,20 @@ export async function handleRequest(
     const rawBody = await request.text();
     let rememberMe = false;
     let skipCookie = false;
+    let isDeviceSession = false;
     try {
-      const parsed = JSON.parse(rawBody) as { rememberMe?: unknown; skipCookie?: unknown };
+      const parsed = JSON.parse(rawBody) as {
+        rememberMe?: unknown;
+        skipCookie?: unknown;
+        sessionKind?: unknown;
+      };
       rememberMe = parsed?.rememberMe === true;
       skipCookie = parsed?.skipCookie === true;
+      isDeviceSession = parsed?.sessionKind === 'device';
     } catch {
       rememberMe = false;
       skipCookie = false;
+      isDeviceSession = false;
     }
     const res = await auth.fetch('http://auth/login', {
       method: 'POST',
@@ -426,7 +473,7 @@ export async function handleRequest(
     if (!res.ok) return res;
     const data = await readJson<LoginResponse>(res);
     const extraHeaders: Record<string, string> = {};
-    if (data.user.role === 'admin' && !skipCookie) {
+    if (data.user.role === 'admin' && !skipCookie && !isDeviceSession) {
       const maxAge = rememberMe ? ADMIN_COOKIE_REMEMBER_MAX_AGE : ADMIN_COOKIE_DEFAULT_MAX_AGE;
       extraHeaders['Set-Cookie'] = makeSessionCookie(ADMIN_COOKIE_NAME, data.token, maxAge, secure);
     }
@@ -446,9 +493,14 @@ export async function handleRequest(
         body: JSON.stringify({ token }),
       });
     }
-    return jsonResponse({ ok: true }, 200, {
-      'Set-Cookie': clearSessionCookie(ADMIN_COOKIE_NAME, secure),
-    });
+    const shouldClearAdminCookie = !bearer || bearer === cookies[ADMIN_COOKIE_NAME];
+    return jsonResponse(
+      { ok: true },
+      200,
+      shouldClearAdminCookie
+        ? { 'Set-Cookie': clearSessionCookie(ADMIN_COOKIE_NAME, secure) }
+        : {},
+    );
   }
 
   if (method === 'POST' && path === '/api/pairing/create') {
@@ -460,7 +512,7 @@ export async function handleRequest(
     const verified = await verifyToken(env, token);
     if (!verified.ok) return verified.response;
     const body = (await parseJsonBody<{ deviceName?: string; encryptedPayload?: string }>(request)) ?? {};
-    return auth.fetch('http://auth/pairing/create', {
+    const pairRes = await auth.fetch('http://auth/pairing/create', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Client-IP': clientIp },
       body: JSON.stringify({
@@ -469,6 +521,19 @@ export async function handleRequest(
         encryptedPayload: body.encryptedPayload,
       }),
     });
+    if (
+      !bearer &&
+      token &&
+      cookies[ADMIN_COOKIE_NAME] &&
+      verified.session.renewed &&
+      verified.session.ttlSeconds
+    ) {
+      return appendSetCookie(
+        pairRes,
+        makeSessionCookie(ADMIN_COOKIE_NAME, token, verified.session.ttlSeconds, secure),
+      );
+    }
+    return pairRes;
   }
 
   if (method === 'POST' && path === '/api/pairing/exchange') {
@@ -493,11 +558,28 @@ export async function handleRequest(
     ) {
       return errorResponse(403, 'FORBIDDEN', 'Cross-site request blocked');
     }
-    const verified = await verifyToken(env, extractAdminToken(request), 'admin');
+    const adminToken = extractAdminToken(request);
+    const verified = await verifyToken(env, adminToken, 'admin');
     if (!verified.ok) return verified.response;
 
+    const withRenewedCookie = (res: Response): Response => {
+      if (
+        !bearer &&
+        adminToken &&
+        cookies[ADMIN_COOKIE_NAME] &&
+        verified.session.renewed &&
+        verified.session.ttlSeconds
+      ) {
+        return appendSetCookie(
+          res,
+          makeSessionCookie(ADMIN_COOKIE_NAME, adminToken, verified.session.ttlSeconds, secure),
+        );
+      }
+      return res;
+    };
+
     if (method === 'GET' && path === '/api/admin/users') {
-      return auth.fetch('http://auth/admin/users');
+      return withRenewedCookie(await auth.fetch('http://auth/admin/users'));
     }
 
     if (method === 'PATCH' && path.startsWith('/api/admin/users/') && path.endsWith('/quota')) {
@@ -557,7 +639,7 @@ export async function handleRequest(
     }
 
     if (method === 'GET' && path === '/api/admin/invites') {
-      return auth.fetch('http://auth/admin/invites');
+      return withRenewedCookie(await auth.fetch('http://auth/admin/invites'));
     }
 
     if (method === 'POST' && path === '/api/admin/invites') {

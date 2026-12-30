@@ -288,6 +288,11 @@ export class EdgeSyncApiClient {
     return this.requestJson<LoginResponse>("POST", "/api/auth/login", payload, false);
   }
 
+  async logout(): Promise<void> {
+    if (!this.serverUrl || !this.token) return;
+    await this.requestJson<{ ok: boolean }>("POST", "/api/auth/logout", undefined, true);
+  }
+
   async createPairing(payload: CreatePairingRequest = {}): Promise<CreatePairingResponse> {
     return this.requestJson<CreatePairingResponse>("POST", "/api/pairing/create", payload, true);
   }

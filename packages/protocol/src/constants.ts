@@ -9,22 +9,39 @@ export const PROTOCOL_VERSION = 1 as const;
 export const PLUGIN_ID = 'edge-sync';
 
 /** Current release version shared across protocol, server, and plugin. */
-export const APP_VERSION = '0.3.5';
+export const APP_VERSION = '0.3.6';
 
 /** Canonical GitHub repository slug (`owner/repo`). */
 export const GITHUB_REPO = 'DanteZiiSpeed/obsidian-edge-sync';
 
-/** Fixed plaintext chunk size: 512 KiB (524,288 bytes). */
+/** Default plaintext chunk size for notes & small files: 512 KiB (524,288 bytes). */
 export const CHUNK_SIZE = 512 * 1024;
+
+/** Adaptive plaintext chunk size for large files (> 2 MiB): 2 MiB (reduces Worker requests by 75%). */
+export const LARGE_CHUNK_SIZE = 2 * 1024 * 1024;
+
+/** Threshold separating fast-lane small files from bulk large files & adaptive 2 MiB chunking. */
+export const LARGE_FILE_CHUNK_THRESHOLD_BYTES = 2 * 1024 * 1024;
 
 /** Version byte (1) + AES-GCM IV (12) + AES-GCM Auth Tag (16) = 29 bytes. */
 export const CHUNK_ENCRYPTION_OVERHEAD_BYTES = 29;
 
-/** Maximum accepted encrypted chunk payload size on the server (with safety margin). */
-export const MAX_ENCRYPTED_CHUNK_BYTES = CHUNK_SIZE + 64;
+/** Maximum accepted encrypted chunk payload size on the server (2 MiB + safety margin; compatible with 512 KiB). */
+export const MAX_ENCRYPTED_CHUNK_BYTES = LARGE_CHUNK_SIZE + 64;
 
-/** Maximum number of historical versions retained per pathId in VaultDO. */
+/** Hard upper bound for a single synced file: 200 MiB. */
+export const MAX_SINGLE_FILE_MB = 200;
+export const MAX_SINGLE_FILE_BYTES = MAX_SINGLE_FILE_MB * 1024 * 1024;
+
+/** Soft mobile warning threshold: above 50 MB warns about WebView memory pressure. */
+export const MOBILE_SOFT_WARN_FILE_MB = 50;
+
+/** Maximum number of historical versions retained per normal pathId (<= 10 MiB) in VaultDO. */
 export const MAX_HISTORY_VERSIONS = 10;
+
+/** Files larger than 10 MiB retain only the latest version (sync-first, light storage). */
+export const LARGE_FILE_HISTORY_THRESHOLD_BYTES = 10 * 1024 * 1024;
+export const LARGE_FILE_MAX_HISTORY_VERSIONS = 1;
 
 /** Soft-delete tombstone retention period in days before DO Alarm GC purges it. */
 export const TOMBSTONE_TTL_DAYS = 14;

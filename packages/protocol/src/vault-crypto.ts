@@ -14,6 +14,8 @@ import {
   HKDF_INFO_PATH_HMAC,
   HKDF_STATIC_SALT,
   KEY_BYTES,
+  LARGE_CHUNK_SIZE,
+  LARGE_FILE_CHUNK_THRESHOLD_BYTES,
   META_AAD,
 } from './constants.js';
 import {
@@ -271,7 +273,15 @@ export async function decryptChunk(
 }
 
 /**
- * Splits a full file into 512KB chunks and encrypts every chunk.
+ * Selects adaptive plaintext chunk size: 2 MiB for large files (> 2 MiB), 512 KiB otherwise.
+ * Both chunk sizes share the identical encrypted envelope format for seamless compatibility.
+ */
+export function selectChunkSizeForFile(fileSizeBytes: number): number {
+  return fileSizeBytes > LARGE_FILE_CHUNK_THRESHOLD_BYTES ? LARGE_CHUNK_SIZE : CHUNK_SIZE;
+}
+
+/**
+ * Splits a file buffer into chunks and encrypts every chunk using zero-copy slices.
  */
 export async function encryptFileToChunks(
   vaultKey: Uint8Array,
@@ -279,13 +289,16 @@ export async function encryptFileToChunks(
   chunkSize: number = CHUNK_SIZE,
 ): Promise<EncryptedFileResult> {
   assertVaultKey(vaultKey);
-  const rawChunks = splitIntoChunks(data, chunkSize);
+  if (chunkSize <= 0 || !Number.isInteger(chunkSize)) {
+    throw new Error('chunkSize must be a positive integer');
+  }
   const chunks: EncryptedChunk[] = [];
   const chunkHashes: string[] = [];
   let totalEncryptedSize = 0;
 
-  for (const raw of rawChunks) {
-    const encrypted = await encryptChunk(vaultKey, raw);
+  for (let offset = 0; offset < data.byteLength; offset += chunkSize) {
+    const end = Math.min(offset + chunkSize, data.byteLength);
+    const encrypted = await encryptChunk(vaultKey, data.subarray(offset, end));
     chunks.push(encrypted);
     chunkHashes.push(encrypted.hash);
     totalEncryptedSize += encrypted.encryptedSize;

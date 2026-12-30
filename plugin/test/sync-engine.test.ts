@@ -22,6 +22,9 @@ async function createDevice(
     debounceMs?: number;
     maxWaitMs?: number;
     internalWriteHoldMs?: number;
+    chunkConcurrency?: number;
+    chunkMaxRetries?: number;
+    chunkRetryBaseDelayMs?: number;
   }
 ) {
   let time = 1_700_000_000_000;
@@ -63,6 +66,9 @@ async function createDevice(
     debounceMs: opts.debounceMs ?? 1500,
     maxWaitMs: opts.maxWaitMs ?? 8000,
     internalWriteHoldMs: opts.internalWriteHoldMs ?? 400,
+    chunkConcurrency: opts.chunkConcurrency ?? 2,
+    chunkMaxRetries: opts.chunkMaxRetries ?? 3,
+    chunkRetryBaseDelayMs: opts.chunkRetryBaseDelayMs ?? 0,
     now: () => time,
   });
 
@@ -435,5 +441,216 @@ describe("SyncEngine core guarantees", () => {
     await dev.engine.scanLocalChanges();
     await dev.engine.syncNow();
     expect(server.files.size).toBe(1);
+  });
+
+  it("preserves pending changes across transient push failures so subsequent retry uploads them", async () => {
+    const server = new MockEdgeSyncServer();
+    const creds = await server.seedUser("alice", "super-secret-master-pass");
+    const dev = await createDevice(server, creds, { deviceName: "mac" });
+
+    dev.vault.setFileText("notes/draft.md", "Important unsynced draft", true);
+    server.failNextBatchError = {
+      status: 503,
+      code: "INTERNAL_ERROR",
+      message: "Temporary edge outage",
+    };
+
+    await dev.engine.syncNow();
+    expect(dev.engine.getStatus().phase).toBe("error");
+    expect(server.files.size).toBe(0);
+    // Uncommitted change MUST stay queued for the next retry
+    expect(dev.engine.getPendingCount()).toBe(1);
+
+    // Network/server recovers -> calling syncNow() retries without requiring another edit
+    await dev.engine.syncNow();
+    expect(dev.engine.getStatus().phase).toBe("idle");
+    expect(server.files.size).toBe(1);
+    expect(dev.engine.getPendingCount()).toBe(0);
+  });
+
+  it("never drops concurrent local syncNow during pullOnly or remote pullOnly during syncNow", async () => {
+    const server = new MockEdgeSyncServer();
+    const creds = await server.seedUser("alice", "super-secret-master-pass");
+    const devA = await createDevice(server, creds, { deviceName: "mac" });
+    const devB = await createDevice(server, creds, { deviceName: "iphone", isMobile: true });
+
+    // Scenario 1: Local edit + syncNow arrives while pullOnly() is in flight
+    let triggeredSyncDuringPull = false;
+    server.onChangesRequest = () => {
+      if (!triggeredSyncDuringPull) {
+        triggeredSyncDuringPull = true;
+        devA.vault.setFileText("notes/during-pull.md", "Created mid-pull", true);
+        void devA.engine.syncNow();
+      }
+    };
+    await devA.engine.pullOnly();
+    await devA.engine.whenIdle();
+    server.onChangesRequest = undefined;
+
+    expect(server.files.size).toBe(1);
+    await devB.engine.pullOnly();
+    expect(devB.vault.getFileText("notes/during-pull.md")).toBe("Created mid-pull");
+
+    // Scenario 2: Remote peer pushes and notifies pullOnly() while devA's syncNow() is in flight
+    devA.advanceClock(1000);
+    devB.advanceClock(1000);
+    devA.vault.setFileText("notes/from-a.md", "From A", true);
+
+    let triggeredPullDuringSync = false;
+    server.onBatchRequest = async () => {
+      if (!triggeredPullDuringSync) {
+        triggeredPullDuringSync = true;
+        // Another device commits a note concurrently and triggers pullOnly on devA
+        devB.vault.setFileText("notes/from-b.md", "From B", true);
+        await devB.engine.syncNow();
+        void devA.engine.pullOnly();
+      }
+    };
+
+    await devA.engine.syncNow();
+    await devA.engine.whenIdle();
+    server.onBatchRequest = undefined;
+
+    expect(devA.vault.getFileText("notes/from-b.md")).toBe("From B");
+  });
+
+  it("uses 2 MiB adaptive chunks for >2 MiB files, prioritizes small notes, and lets new small notes preempt mid-transfer", async () => {
+    const server = new MockEdgeSyncServer();
+    const creds = await server.seedUser("alice", "super-secret-master-pass");
+    const dev = await createDevice(server, creds, {
+      deviceName: "mac",
+      maxFileSizeMB: 200,
+      chunkConcurrency: 1,
+    });
+
+    // Queue a 5 MiB binary file with 3 distinct 2 MiB chunks AND a small note together
+    const bigBuf = new Uint8Array(5 * 1024 * 1024);
+    for (let i = 0; i < bigBuf.length; i += 4096) {
+      bigBuf[i] = ((i / 4096) ^ Math.floor(i / (2 * 1024 * 1024))) & 0xff;
+    }
+    await dev.vault.writeBinary("media/clip.bin", bigBuf);
+    dev.vault.setFileText("notes/first-note.md", "Sync me first!", true);
+
+    const commitOrder: number[] = [];
+    let midTransferNoteInjected = false;
+    server.onBatchRequest = (body) => {
+      commitOrder.push(body.items.length);
+    };
+    server.onChunkPut = (_hash, putIdx) => {
+      // Right after the first large-file chunk (putIdx === 2 because putIdx 1 was first-note.md),
+      // user edits a brand-new small note mid-transfer!
+      if (putIdx === 2 && !midTransferNoteInjected) {
+        midTransferNoteInjected = true;
+        dev.vault.setFileText("notes/urgent-mid-transfer.md", "Do not wait for video!", true);
+      }
+    };
+
+    await dev.engine.syncNow();
+    server.onBatchRequest = undefined;
+    server.onChunkPut = undefined;
+
+    // 1. first-note.md (1 chunk) + urgent-mid-transfer.md (1 chunk) + clip.bin (3 x 2 MiB chunks) = 5 total chunk PUTs!
+    expect(server.chunkPutCalls).toBe(5);
+    expect(server.files.size).toBe(3);
+
+    // 2. Verify commit order: first-note.md committed first, urgent-mid-transfer.md preempted BEFORE clip.bin finished!
+    expect(commitOrder.length).toBe(3);
+    const clipRev = dev.state.files["media/clip.bin"].rev;
+    const firstNoteRev = dev.state.files["notes/first-note.md"].rev;
+    const urgentNoteRev = dev.state.files["notes/urgent-mid-transfer.md"].rev;
+    expect(firstNoteRev).toBeLessThan(urgentNoteRev);
+    expect(urgentNoteRev).toBeLessThan(clipRev);
+
+    // 3. Large-transfer progress events exposed real stage, filename, and byte totals
+    const largeProgress = dev.statuses
+      .filter((s) => s.phase === "syncing" && s.progress?.isLargeTransfer)
+      .map((s) => s.progress!);
+    expect(largeProgress.some((p) => p.stage === "preparing" && p.currentFile === "media/clip.bin")).toBe(
+      true
+    );
+    expect(largeProgress.some((p) => p.stage === "uploading" && (p.totalBytes ?? 0) === 5 * 1024 * 1024)).toBe(
+      true
+    );
+  });
+
+  it("retries transient chunk failures and commits large files independently for resumable bulk transfers", async () => {
+    const server = new MockEdgeSyncServer();
+    const creds = await server.seedUser("alice", "super-secret-master-pass");
+    const dev = await createDevice(server, creds, {
+      deviceName: "mac",
+      maxFileSizeMB: 200,
+      chunkConcurrency: 2,
+      chunkMaxRetries: 2,
+      chunkRetryBaseDelayMs: 0,
+    });
+    const peer = await createDevice(server, creds, {
+      deviceName: "win",
+      maxFileSizeMB: 200,
+      chunkConcurrency: 2,
+    });
+
+    // Two large files: 3 MiB (2 chunks) and 5 MiB (3 chunks)
+    const file1 = new Uint8Array(3 * 1024 * 1024);
+    for (let i = 0; i < file1.length; i += 4096) file1[i] = 1;
+    const file2 = new Uint8Array(5 * 1024 * 1024);
+    for (let i = 0; i < file2.length; i += 4096) file2[i] = 2;
+
+    await dev.vault.writeBinary("bulk/a.bin", file1);
+    await dev.vault.writeBinary("bulk/b.bin", file2);
+
+    // 1st chunk of file1 hits 1 transient 503 -> auto-retries and succeeds!
+    // Then after file1 commits, file2's 2nd chunk fails persistently (3 x 503 exceeds maxRetries=2)
+    server.failNextChunkPutErrors.push({
+      status: 503,
+      code: "INTERNAL_ERROR",
+      message: "Transient glitch",
+    });
+
+    let injectedFile2Outage = false;
+    server.onBatchRequest = () => {
+      // Once file1 (a.bin) commits, simulate sustained outage mid-way through file2 (b.bin)
+      if (!injectedFile2Outage) {
+        injectedFile2Outage = true;
+        // Let 1 chunk of b.bin upload, then fail the next 3 PUTs
+        let bChunksSeen = 0;
+        server.onChunkPut = () => {
+          bChunksSeen++;
+          if (bChunksSeen === 2) {
+            server.failNextChunkPutErrors.push(
+              { status: 503, code: "INTERNAL_ERROR", message: "Outage 1" },
+              { status: 503, code: "INTERNAL_ERROR", message: "Outage 2" },
+              { status: 503, code: "INTERNAL_ERROR", message: "Outage 3" }
+            );
+          }
+        };
+      }
+    };
+
+    await dev.engine.syncNow();
+    server.onBatchRequest = undefined;
+    server.onChunkPut = undefined;
+    server.failNextChunkPutErrors.length = 0;
+
+    // file1 (a.bin) MUST already be committed safely despite file2 failing!
+    expect(dev.state.files["bulk/a.bin"]?.rev).toBe(1);
+    expect(dev.state.files["bulk/b.bin"]).toBeUndefined();
+    expect(dev.engine.getPendingCount()).toBe(1); // Only b.bin remains pending
+
+    // Resume sync: already-uploaded chunk(s) of b.bin are deduplicated (0 wasted re-upload!)
+    const putsBeforeResume = server.chunkPutCalls;
+    await dev.engine.syncNow();
+    expect(dev.state.files["bulk/b.bin"]?.rev).toBe(2);
+    expect(dev.engine.getPendingCount()).toBe(0);
+    // b.bin has 3 chunks total, at least 1 already uploaded before outage -> resumed upload sent < 3 chunks
+    expect(server.chunkPutCalls - putsBeforeResume).toBeLessThan(3);
+
+    // Peer downloads both large files via concurrent decrypting pipeline accurately
+    await peer.engine.pullOnly();
+    const pulledA = await peer.vault.readBinary("bulk/a.bin");
+    const pulledB = await peer.vault.readBinary("bulk/b.bin");
+    expect(pulledA.byteLength).toBe(file1.byteLength);
+    expect(pulledB.byteLength).toBe(file2.byteLength);
+    expect(pulledA[0]).toBe(1);
+    expect(pulledB[0]).toBe(2);
   });
 });

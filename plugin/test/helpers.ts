@@ -161,6 +161,13 @@ export class MockEdgeSyncServer implements HttpTransport {
   chunkPutCalls = 0;
   batchCalls = 0;
   changesCalls = 0;
+  logoutCalls = 0;
+  lastLoginPayload: LoginRequest | null = null;
+  failNextBatchError: { status: number; code: string; message: string } | null = null;
+  failNextChunkPutErrors: Array<{ status: number; code: string; message: string }> = [];
+  onChangesRequest?: () => Promise<void> | void;
+  onBatchRequest?: (body: VaultBatchRequest) => Promise<void> | void;
+  onChunkPut?: (hash: string, putIndex: number) => Promise<void> | void;
 
   private historySeq = 0;
   private pairingSeq = 0;
@@ -269,6 +276,7 @@ export class MockEdgeSyncServer implements HttpTransport {
         });
       }
       const body = JSON.parse(options.body as string) as LoginRequest;
+      this.lastLoginPayload = body;
       const user = this.users.get(body.username.toLowerCase());
       if (!user) return this.errorResp(401, "UNAUTHORIZED", "用户名或密码错误");
       const ok = await verifyAuthSecretHash(body.authSecret, user.serverSalt, user.authHash);
@@ -294,6 +302,16 @@ export class MockEdgeSyncServer implements HttpTransport {
         keyCheck: this.tamperKeyCheck ?? user.keyCheck,
       };
       return this.jsonResp(200, resp);
+    }
+
+    // POST /api/auth/logout
+    if (method === "POST" && path === "/api/auth/logout") {
+      this.logoutCalls++;
+      const auth = options.headers?.["Authorization"] ?? options.headers?.["authorization"];
+      if (auth?.startsWith("Bearer ")) {
+        this.tokens.delete(auth.slice(7));
+      }
+      return this.jsonResp(200, { ok: true });
     }
 
     // POST /api/pairing/create
@@ -358,6 +376,9 @@ export class MockEdgeSyncServer implements HttpTransport {
     // GET /api/vault/changes
     if (method === "GET" && path === "/api/vault/changes") {
       this.changesCalls++;
+      if (this.onChangesRequest) {
+        await this.onChangesRequest();
+      }
       const since = Number(url.searchParams.get("since") ?? "0");
       const changes = Array.from(this.files.values())
         .filter((f) => f.rev > since)
@@ -389,6 +410,13 @@ export class MockEdgeSyncServer implements HttpTransport {
     if (method === "PUT" && path.startsWith("/api/vault/chunks/")) {
       this.chunkPutCalls++;
       const hash = decodeURIComponent(path.slice("/api/vault/chunks/".length));
+      if (this.onChunkPut) {
+        await this.onChunkPut(hash, this.chunkPutCalls);
+      }
+      if (this.failNextChunkPutErrors.length > 0) {
+        const err = this.failNextChunkPutErrors.shift()!;
+        return this.errorResp(err.status, err.code, err.message);
+      }
       const data = new Uint8Array(options.body as ArrayBuffer);
       const already = this.chunks.has(hash);
       if (!already && this.usedBytes + data.byteLength > this.quotaBytes) {
@@ -427,6 +455,14 @@ export class MockEdgeSyncServer implements HttpTransport {
     if (method === "POST" && path === "/api/vault/batch") {
       this.batchCalls++;
       const body = JSON.parse(options.body as string) as VaultBatchRequest;
+      if (this.onBatchRequest) {
+        await this.onBatchRequest(body);
+      }
+      if (this.failNextBatchError) {
+        const err = this.failNextBatchError;
+        this.failNextBatchError = null;
+        return this.errorResp(err.status, err.code, err.message);
+      }
       const accepted: VaultBatchResponse["accepted"] = [];
       const conflicts: VaultBatchResponse["conflicts"] = [];
 

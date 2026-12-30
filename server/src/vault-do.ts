@@ -1,6 +1,8 @@
 import {
   DEFAULT_MAX_FILE_BYTES,
   DEFAULT_USER_QUOTA_BYTES,
+  LARGE_FILE_HISTORY_THRESHOLD_BYTES,
+  LARGE_FILE_MAX_HISTORY_VERSIONS,
   MAX_ENCRYPTED_CHUNK_BYTES,
   MAX_HISTORY_VERSIONS,
   TOMBSTONE_TTL_MS,
@@ -70,6 +72,7 @@ interface WsAttachment {
 }
 
 const VALID_HASH_RE = /^[a-f0-9]{64}$/i;
+const CHUNK_LOOKUP_BATCH_SIZE = 80;
 
 export class VaultDO {
   private readonly state: DOStateLike;
@@ -164,6 +167,30 @@ export class VaultDO {
     }
   }
 
+  /**
+   * Batch chunk metadata lookup using IN (...) queries to stay well within
+   * Cloudflare Workers SQLite DO CPU limits for 100-200 MB files.
+   */
+  private fetchChunkSizesByHashes(hashes: string[]): Map<string, number> {
+    const found = new Map<string, number>();
+    if (hashes.length === 0) return found;
+    const unique = Array.from(new Set(hashes.map((h) => h.toLowerCase())));
+    for (let i = 0; i < unique.length; i += CHUNK_LOOKUP_BATCH_SIZE) {
+      const slice = unique.slice(i, i + CHUNK_LOOKUP_BATCH_SIZE);
+      const placeholders = slice.map(() => '?').join(', ');
+      const rows = this.state.storage.sql
+        .exec<{ hash: string; size: number }>(
+          `SELECT hash, size FROM chunks WHERE hash IN (${placeholders})`,
+          ...slice,
+        )
+        .toArray();
+      for (const row of rows) {
+        found.set(row.hash, Number(row.size));
+      }
+    }
+    return found;
+  }
+
   private formatFileRow(row: FileRow): VaultFileRecord {
     return {
       pathId: row.path_id,
@@ -241,23 +268,36 @@ export class VaultDO {
 
   /**
    * Automated Garbage Collection:
-   * 1. Keep at most MAX_HISTORY_VERSIONS (10) versions per path_id in file_history.
+   * 1. Keep at most MAX_HISTORY_VERSIONS (10) versions per normal file (<=10 MiB),
+   *    and LARGE_FILE_MAX_HISTORY_VERSIONS (1) for large files (>10 MiB) to keep sync light on storage.
    * 2. Purge soft-deleted tombstones older than TOMBSTONE_TTL_MS (14 days) and their history.
    * 3. Delete orphaned chunks not referenced by any remaining files or file_history row.
    * 4. Recompute total_bytes from remaining chunks.
    */
-  async runGC(now = Date.now()): Promise<GcResult> {
+  async runGC(now = Date.now(), extraCandidateHashes?: Iterable<string>): Promise<GcResult> {
     this.ensureInitialized();
     const sql = this.state.storage.sql;
     let prunedHistory = 0;
     let prunedTombstones = 0;
-    const prunedCandidateHashes = new Set<string>();
+    const prunedCandidateHashes = new Set<string>(extraCandidateHashes ?? []);
 
-    // 1. Prune per-file history beyond MAX_HISTORY_VERSIONS (10)
+    // 1. Prune per-file history beyond retention limit (10 for normal files, 1 for >10 MiB files)
     const distinctPaths = sql
       .exec<{ path_id: string }>('SELECT DISTINCT path_id FROM file_history')
       .toArray();
     for (const { path_id } of distinctPaths) {
+      const sizeRow = sql
+        .exec<{ max_size: number | null }>(
+          'SELECT MAX(size) AS max_size FROM file_history WHERE path_id = ?',
+          path_id,
+        )
+        .toArray();
+      const maxSize = Number(sizeRow[0]?.max_size ?? 0);
+      const keepVersions =
+        maxSize > LARGE_FILE_HISTORY_THRESHOLD_BYTES
+          ? LARGE_FILE_MAX_HISTORY_VERSIONS
+          : MAX_HISTORY_VERSIONS;
+
       const excessRows = sql
         .exec<{ id: number; chunk_hashes: string }>(
           `SELECT id, chunk_hashes FROM file_history
@@ -265,7 +305,7 @@ export class VaultDO {
            ORDER BY rev DESC, id DESC
            LIMIT -1 OFFSET ?`,
           path_id,
-          MAX_HISTORY_VERSIONS,
+          keepVersions,
         )
         .toArray();
       for (const row of excessRows) {
@@ -420,18 +460,20 @@ export class VaultDO {
         if (!body || !Array.isArray(body.hashes)) {
           return errorResponse(400, 'BAD_REQUEST', '请提供 hashes 数组');
         }
-        const existing: string[] = [];
-        const missing: string[] = [];
+        const normalizedList: string[] = [];
         const seen = new Set<string>();
         for (const h of body.hashes) {
           if (typeof h !== 'string' || !h) continue;
           const normalized = h.toLowerCase();
           if (seen.has(normalized)) continue;
           seen.add(normalized);
-          const found = this.state.storage.sql
-            .exec<{ hash: string }>('SELECT hash FROM chunks WHERE hash = ?', normalized)
-            .toArray();
-          if (found.length > 0) {
+          normalizedList.push(normalized);
+        }
+        const foundSizes = this.fetchChunkSizesByHashes(normalizedList);
+        const existing: string[] = [];
+        const missing: string[] = [];
+        for (const normalized of normalizedList) {
+          if (foundSizes.has(normalized)) {
             existing.push(normalized);
           } else {
             missing.push(normalized);
@@ -471,7 +513,7 @@ export class VaultDO {
         }
 
         const quotaBytes = this.getMetaNumber('quota_bytes', DEFAULT_USER_QUOTA_BYTES);
-        const currentTotal = this.getMetaNumber('total_bytes', 0);
+        let currentTotal = this.getMetaNumber('total_bytes', 0);
 
         const existing = this.state.storage.sql
           .exec<{ size: number }>('SELECT size FROM chunks WHERE hash = ?', hash)
@@ -485,6 +527,12 @@ export class VaultDO {
             quotaBytes,
           };
           return jsonResponse(res);
+        }
+
+        if (currentTotal + bytes.byteLength > quotaBytes) {
+          // Run immediate GC before rejecting so recently deleted/replaced large files free space instantly
+          const gcRes = await this.runGC(now);
+          currentTotal = gcRes.totalBytes;
         }
 
         if (currentTotal + bytes.byteLength > quotaBytes) {
@@ -560,8 +608,8 @@ export class VaultDO {
         const maxFileBytes = this.getMetaNumber('max_file_bytes', DEFAULT_MAX_FILE_BYTES);
         const quotaBytes = this.getMetaNumber('quota_bytes', DEFAULT_USER_QUOTA_BYTES);
 
-        // Pre-validate all items
-        const missingChunks = new Set<string>();
+        // Pre-validate all items using batched SQL chunk lookup (prevents 10ms CPU limit exhaustion)
+        const allNeededHashes: string[] = [];
         for (const item of body.items) {
           if (
             !item ||
@@ -583,29 +631,36 @@ export class VaultDO {
             });
           }
           if (!item.deleted) {
-            let actualChunksBytes = 0;
             for (const h of item.chunkHashes) {
-              const normalized = h.toLowerCase();
-              const found = this.state.storage.sql
-                .exec<{ hash: string; size: number }>(
-                  'SELECT hash, size FROM chunks WHERE hash = ?',
-                  normalized,
-                )
-                .toArray();
-              if (found.length === 0) {
-                missingChunks.add(normalized);
-              } else {
-                actualChunksBytes += Number(found[0].size);
+              if (typeof h !== 'string' || !h) {
+                return errorResponse(400, 'BAD_REQUEST', '批量变更项分块哈希格式错误');
               }
+              allNeededHashes.push(h.toLowerCase());
             }
-            const maxAllowedTotalChunkBytes = maxFileBytes + item.chunkHashes.length * 64;
-            if (actualChunksBytes > maxAllowedTotalChunkBytes) {
-              return errorResponse(413, 'FILE_TOO_LARGE', '文件分块实际总大小超过单文件上限', {
-                pathId: item.pathId,
-                actualChunksBytes,
-                maxFileBytes,
-              });
+          }
+        }
+
+        const chunkSizesMap = this.fetchChunkSizesByHashes(allNeededHashes);
+        const missingChunks = new Set<string>();
+        for (const item of body.items) {
+          if (item.deleted) continue;
+          let actualChunksBytes = 0;
+          for (const h of item.chunkHashes) {
+            const normalized = h.toLowerCase();
+            const chunkSize = chunkSizesMap.get(normalized);
+            if (chunkSize === undefined) {
+              missingChunks.add(normalized);
+            } else {
+              actualChunksBytes += chunkSize;
             }
+          }
+          const maxAllowedTotalChunkBytes = maxFileBytes + item.chunkHashes.length * 64;
+          if (actualChunksBytes > maxAllowedTotalChunkBytes) {
+            return errorResponse(413, 'FILE_TOO_LARGE', '文件分块实际总大小超过单文件上限', {
+              pathId: item.pathId,
+              actualChunksBytes,
+              maxFileBytes,
+            });
           }
         }
         if (missingChunks.size > 0) {
@@ -617,6 +672,8 @@ export class VaultDO {
         let currentRev = this.getMetaNumber('current_rev', 0);
         const accepted: VaultBatchAccepted[] = [];
         const conflicts: VaultBatchConflict[] = [];
+        const immediateGcCandidates = new Set<string>();
+        let needsImmediateGc = false;
 
         for (const item of body.items) {
           const existingRows = this.state.storage.sql
@@ -640,6 +697,10 @@ export class VaultDO {
           const hashesJson = JSON.stringify(normalizedHashes);
           const deletedInt = item.deleted ? 1 : 0;
           const sizeVal = item.deleted ? 0 : Math.max(0, Math.floor(item.size));
+          const prevSize = existing ? Number(existing.size) : 0;
+          const isLargeFileOp =
+            sizeVal > LARGE_FILE_HISTORY_THRESHOLD_BYTES ||
+            prevSize > LARGE_FILE_HISTORY_THRESHOLD_BYTES;
 
           this.state.storage.sql.exec(
             `INSERT INTO files (path_id, rev, enc_meta, chunk_hashes, size, deleted, updated_at)
@@ -659,6 +720,32 @@ export class VaultDO {
             deletedInt,
             now,
           );
+
+          if (isLargeFileOp) {
+            // Sync-first light storage: >10 MiB files keep only the latest record;
+            // deleting or replacing a large file releases old chunk references immediately.
+            const prevHistory = this.state.storage.sql
+              .exec<{ chunk_hashes: string }>(
+                'SELECT chunk_hashes FROM file_history WHERE path_id = ?',
+                item.pathId,
+              )
+              .toArray();
+            for (const hr of prevHistory) {
+              for (const h of this.parseChunkHashes(hr.chunk_hashes)) {
+                immediateGcCandidates.add(h);
+              }
+            }
+            if (existing) {
+              for (const h of this.parseChunkHashes(existing.chunk_hashes)) {
+                immediateGcCandidates.add(h);
+              }
+            }
+            this.state.storage.sql.exec(
+              'DELETE FROM file_history WHERE path_id = ?',
+              item.pathId,
+            );
+            needsImmediateGc = true;
+          }
 
           this.state.storage.sql.exec(
             `INSERT INTO file_history (path_id, rev, enc_meta, chunk_hashes, size, deleted, created_at)
@@ -680,7 +767,11 @@ export class VaultDO {
 
         if (accepted.length > 0) {
           this.setMetaNumber('current_rev', currentRev);
-          await this.ensureGcAlarm(now);
+          if (needsImmediateGc) {
+            await this.runGC(now, immediateGcCandidates);
+          } else {
+            await this.ensureGcAlarm(now);
+          }
           this.broadcast(
             {
               type: 'sync_notify',

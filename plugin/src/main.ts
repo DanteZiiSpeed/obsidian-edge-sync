@@ -8,7 +8,7 @@ import {
   redeemPairingPayload,
   type AuthSessionCredentials,
 } from "./auth";
-import { bytesToUtf8, extractDomain } from "./format";
+import { bytesToUtf8, extractDomain, normalizeServerUrl } from "./format";
 import { resolveActiveLocale, translate, type I18nKey } from "./i18n";
 import { RealtimeClient } from "./realtime";
 import { isTextFilePath, SyncEngine } from "./sync-engine";
@@ -37,6 +37,7 @@ import { ObsidianVaultIO } from "./vault-fs";
 import { evaluateVersionUpdate } from "./version-check";
 
 const OBSIDIAN_POLL_INTERVAL_MS = 30_000;
+const FALLBACK_POLL_INTERVAL_MS = 60_000;
 
 export default class EdgeSyncPlugin extends Plugin implements PluginUIController {
   private syncSettings!: EdgeSyncSettings;
@@ -53,6 +54,7 @@ export default class EdgeSyncPlugin extends Plugin implements PluginUIController
   private deepLinkState: DeepLinkPairingState = { phase: "idle" };
   private deepLinkResetTimer: number | null = null;
   private obsidianPollTimer: number | null = null;
+  private fallbackPollTimer: number | null = null;
 
   get isMobile(): boolean {
     return Platform.isMobile;
@@ -96,6 +98,12 @@ export default class EdgeSyncPlugin extends Plugin implements PluginUIController
       },
       onAuthRevoked: () => {
         this.realtime?.disconnect();
+      },
+      onBulkTransferChange: (active) => {
+        this.realtime?.setBulkTransferActive(active);
+      },
+      onNetworkActivity: () => {
+        this.realtime?.noteExternalNetworkActivity();
       },
     });
 
@@ -209,7 +217,7 @@ export default class EdgeSyncPlugin extends Plugin implements PluginUIController
       },
     });
 
-    // 6. Mobile & Desktop resume listeners: instant silent WS reconnect + incremental pull
+    // 6. Mobile & Desktop resume listeners: instant silent WS reconnect + incremental sync
     this.registerDomEvent(document, "visibilitychange", () => {
       if (
         document.visibilityState === "visible" &&
@@ -217,7 +225,7 @@ export default class EdgeSyncPlugin extends Plugin implements PluginUIController
         !this.syncEngine.isPaused()
       ) {
         this.realtime?.reconnectNow();
-        void this.syncEngine.pullOnly();
+        void this.syncEngine.syncNow();
         if (this.syncSettings.syncObsidianConfig) {
           void this.syncEngine.scanObsidianConfigChanges();
         }
@@ -227,7 +235,10 @@ export default class EdgeSyncPlugin extends Plugin implements PluginUIController
     this.registerDomEvent(window, "online", () => {
       if (isPaired(this.syncSettings) && !this.syncEngine.isPaused()) {
         this.realtime?.reconnectNow();
-        void this.syncEngine.syncNow();
+        void (async () => {
+          await this.syncEngine.scanLocalChanges();
+          await this.syncEngine.syncNow();
+        })();
       }
     });
 
@@ -247,6 +258,10 @@ export default class EdgeSyncPlugin extends Plugin implements PluginUIController
     if (this.obsidianPollTimer !== null) {
       window.clearInterval(this.obsidianPollTimer);
       this.obsidianPollTimer = null;
+    }
+    if (this.fallbackPollTimer !== null) {
+      window.clearInterval(this.fallbackPollTimer);
+      this.fallbackPollTimer = null;
     }
     if (this.deepLinkResetTimer !== null) {
       window.clearTimeout(this.deepLinkResetTimer);
@@ -310,6 +325,11 @@ export default class EdgeSyncPlugin extends Plugin implements PluginUIController
           onSyncNotify: () => {
             void this.syncEngine.pullOnly();
           },
+          onReconnect: () => {
+            if (!this.syncEngine.isPaused()) {
+              void this.syncEngine.syncNow();
+            }
+          },
           onQuotaExceeded: (msg) => {
             this.syncState.usedBytes = msg.usedBytes;
             this.syncState.quotaBytes = msg.quotaBytes;
@@ -330,11 +350,34 @@ export default class EdgeSyncPlugin extends Plugin implements PluginUIController
 
     this.realtime.connect();
     this.startObsidianPollingIfEnabled();
+    this.startFallbackPolling();
 
     void (async () => {
       await this.syncEngine.scanLocalChanges();
       await this.syncEngine.syncNow();
     })();
+  }
+
+  private startFallbackPolling(): void {
+    if (this.fallbackPollTimer !== null) {
+      window.clearInterval(this.fallbackPollTimer);
+      this.fallbackPollTimer = null;
+    }
+    if (!isPaired(this.syncSettings)) {
+      return;
+    }
+    // Lightweight fallback poll ONLY when WebSocket is disconnected (e.g., restricted proxy/firewall)
+    this.fallbackPollTimer = window.setInterval(() => {
+      if (
+        document.visibilityState === "visible" &&
+        isPaired(this.syncSettings) &&
+        !this.syncEngine.isPaused() &&
+        !this.realtime?.isConnected()
+      ) {
+        this.realtime?.reconnectNow();
+        void this.syncEngine.syncNow();
+      }
+    }, FALLBACK_POLL_INTERVAL_MS);
   }
 
   private startObsidianPollingIfEnabled(): void {
@@ -353,12 +396,14 @@ export default class EdgeSyncPlugin extends Plugin implements PluginUIController
   }
 
   private async applyCredentials(creds: AuthSessionCredentials): Promise<void> {
+    const prevServerUrl = this.syncSettings.serverUrl
+      ? normalizeServerUrl(this.syncSettings.serverUrl)
+      : "";
     const vaultChanged =
+      (Boolean(prevServerUrl) && prevServerUrl !== creds.serverUrl) ||
       (Boolean(this.syncSettings.vaultId) && this.syncSettings.vaultId !== creds.vaultId) ||
       (Boolean(this.syncSettings.vaultKeyB64) && this.syncSettings.vaultKeyB64 !== creds.vaultKeyB64) ||
-      (Boolean(this.syncSettings.salt) && this.syncSettings.salt !== creds.salt) ||
-      this.syncEngine.getStatus().phase === "auth_revoked" ||
-      this.syncEngine.isPaused();
+      (Boolean(this.syncSettings.salt) && this.syncSettings.salt !== creds.salt);
 
     this.syncSettings.serverUrl = creds.serverUrl;
     this.syncSettings.username = creds.username;
@@ -471,11 +516,23 @@ export default class EdgeSyncPlugin extends Plugin implements PluginUIController
   }
 
   async disconnect(): Promise<void> {
+    if (this.obsidianPollTimer !== null) {
+      window.clearInterval(this.obsidianPollTimer);
+      this.obsidianPollTimer = null;
+    }
+    if (this.fallbackPollTimer !== null) {
+      window.clearInterval(this.fallbackPollTimer);
+      this.fallbackPollTimer = null;
+    }
     this.realtime?.disconnect();
     this.syncEngine.clearTimers();
+    if (this.syncSettings.serverUrl.trim() && this.syncSettings.token.trim()) {
+      await this.api.logout().catch(() => undefined);
+    }
     this.syncSettings.token = "";
     this.syncSettings.vaultKeyB64 = "";
     this.syncSettings.keyCheck = "";
+    this.api.updateConfig({ token: "" });
     await this.savePersistedData();
     this.syncEngine.resume();
   }
@@ -496,6 +553,14 @@ export default class EdgeSyncPlugin extends Plugin implements PluginUIController
 
   async triggerSyncNow(): Promise<void> {
     if (!isPaired(this.syncSettings)) return;
+    if (this.syncEngine.isPaused()) {
+      this.syncEngine.resume();
+      this.realtime?.updateCredentials(
+        this.syncSettings.serverUrl,
+        this.syncSettings.token,
+        this.syncSettings.deviceId
+      );
+    }
     this.realtime?.reconnectNow();
     await this.syncEngine.scanLocalChanges();
     await this.syncEngine.syncNow();
